@@ -1,0 +1,129 @@
+# tsiam configuration
+#
+# tsiam looks for tsiam.yaml, tsiam.toml, or tsiam.json in the current directory, then in
+# ~/.config/tsiam (or your OS's config directory), then in /etc/tsiam. Pass --config or set
+# TSIAM_CONFIG to use another file. The file is optional: every option can also be set with an
+# environment variable named TSIAM_ plus the option's path in capitals, with dots as underscores.
+# For example, issuer.audiences is TSIAM_ISSUER_AUDIENCES (comma-separated for lists).
+#
+# Precedence: command-line flags, then environment variables, then this file, then the defaults.
+# Unknown options are an error.
+
+tailscale:
+  # Name of the node in the tailnet.
+  hostname: tsiam
+
+  # Log in with an auth key the first time; afterwards the node uses its state.
+  # Better set with TSIAM_TAILSCALE_AUTH_KEY than in this file.
+  auth_key: ""
+
+  # Or log in with an OAuth client, or with workload identity federation into Tailscale.
+  # Query attributes can follow the ID, such as ?ephemeral=false&preauthorized=true.
+  client_id: ""
+  # For workload identity federation: an ID token, a file with one (read once at startup),
+  # or the audience of an ID token to request from the environment's identity provider.
+  id_token: ""
+  id_token_file: ""
+  id_token_audience: ""
+
+  # Directory for the node's state. Empty uses tsnet's default under your config directory.
+  state_dir: /var/lib/tsiam/tailscale
+
+  # Remove the node from the tailnet when it goes offline.
+  ephemeral: false
+
+  # ACL tags to advertise. Usually required when logging in with an OAuth client.
+  tags:
+    - tag:tsiam
+
+  # Serve the discovery document and JWKS on the internet with Tailscale Funnel, at
+  # https://<node's MagicDNS name>. The token endpoint is never reachable through Funnel.
+  # Use either this or issuer.url with publish.bucket.
+  funnel: false
+
+issuer:
+  # Public URL that serves /.well-known/openid-configuration and /.well-known/jwks.json, used
+  # as the iss claim. publish.bucket writes those files. If empty, the issuer is
+  # https://<node's MagicDNS name>, which is public only with tailscale.funnel.
+  url: https://oidc.example.com
+
+  # Audiences tokens can be issued for (required). Common values:
+  #   AWS:              sts.amazonaws.com (the audience of the IAM OIDC provider)
+  #   Microsoft Entra:  api://AzureADTokenExchange
+  #   Google Cloud:     https://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER
+  #   OpenAI:           the audience of your Workload Identity Provider, such as https://api.openai.com/v1
+  #   Anthropic:        the audience of your federation rule, such as https://api.anthropic.com
+  audiences:
+    - sts.amazonaws.com
+    - api://AzureADTokenExchange
+
+  # Token lifetime, from 1m to 1h.
+  ttl: 5m
+
+  # Only nodes with a tsiam grant in the ACL policy get tokens, and only for the audiences
+  # their grants list. If false, every node in the tailnet can get tokens for every audience.
+  require_grant: true
+
+  # Value of the sub claim:
+  #   node_id    the node's stable ID
+  #   node_name  the node's MagicDNS name, which another device can take over later
+  #   grant      the subject set by the node's grant for the audience, or the node ID
+  subject: node_id
+
+  # Name of the claim with the node's identity.
+  claim: tailscale
+
+  # Add the node's tsiam grants to the identity claim, as "grants".
+  include_grants: false
+
+  # Token requests per minute from each node. 0 means no limit.
+  rate_limit: 60
+
+signing:
+  # Signature algorithms, one key each. The first is the default; callers can ask for another.
+  # RS256 works with AWS, Microsoft Entra ID, Google Cloud, OpenAI, and Anthropic.
+  # Supported: RS256 RS384 RS512 PS256 PS384 PS512 ES256 ES384 ES512 ML-DSA-44 ML-DSA-65 ML-DSA-87
+  algorithms:
+    - RS256
+
+  # Size of new RSA keys: 2048, 3072, or 4096.
+  rsa_bits: 3072
+
+  # Bucket for the private keys (required), as a gocloud.dev URL:
+  #   file:///var/lib/tsiam/keys
+  #   s3://bucket?region=us-east-1
+  #   gs://bucket
+  #   azblob://container?storage_account=account
+  #   mem://   keeps keys only in memory, so every start creates new keys: run one instance
+  bucket: file:///var/lib/tsiam/keys
+
+  # Prefix for the key objects, which are named after the algorithm, such as rs256.key.
+  prefix: ""
+
+  # Key that encrypts the stored keys, created with tsiam keygen:
+  #   hpke:///path/to/file  or  hpke://env/VARIABLE
+  encryption_key: hpke://env/HPKE_KEY
+
+publish:
+  # Bucket where tsiam writes .well-known/openid-configuration and .well-known/jwks.json at
+  # startup, for a static host such as S3 to serve at issuer.url. Needs issuer.url.
+  bucket: s3://oidc-example-com?region=us-east-1
+
+  # Prefix for the .well-known objects. Defaults to the path of issuer.url. Set it to / to
+  # write at the bucket's root when the issuer URL's path is part of the bucket's address,
+  # such as https://storage.googleapis.com/BUCKET.
+  prefix: ""
+
+log:
+  # debug, info, warn, or error.
+  level: info
+
+  # auto, text, or json. auto is text on a terminal and JSON otherwise.
+  format: auto
+
+  # Log requests to /health.
+  health_checks: false
+
+metrics:
+  # Add the node's name to the tsiam.tokens.issued metric. Each node adds a time series.
+  node_attribute: false

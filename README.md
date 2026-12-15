@@ -1,48 +1,412 @@
-<p align="center">
-  <img src="docs/static/icon-light.svg" alt="Tsiam icon" width="60" height="60" />
-</p>
+# tsiam
 
-# tsiam - Workload Identity over Tailscale
+tsiam gives every node in a [Tailscale](https://tailscale.com) tailnet an identity for workload identity federation. A node asks tsiam for a token over the tailnet. tsiam checks who the node is with Tailscale, and returns a short-lived JWT that AWS, Microsoft Entra ID, Google Cloud, OpenAI, Anthropic, and other relying parties accept in exchange for their own credentials. No static secrets are handed out.
 
-**[📚 Read the docs](https://tsiam.italypaleale.me)**
+## How it works
 
-A Tailscale-powered workload identity service that provides JWT tokens based on the node identity in the tailnet. Think of it as a Tailscale version of Kubernetes workload identity (using Service Account Tokens), AWS IAM Roles for EC2, Azure Managed Identity.
+1. tsiam joins your tailnet as a node, with an HTTPS certificate for its MagicDNS name, such as `tsiam.example.ts.net`.
+2. A node sends `POST https://tsiam.example.ts.net/v1/token` with the audience it needs.
+3. tsiam asks Tailscale who the caller is. It checks that the node is in the same tailnet and that its key hasn't expired, and that the audience is in tsiam's configuration and in the node's grants in the Tailscale ACL policy.
+4. tsiam returns a JWT, signed with RS256 by default, that names the node.
+5. The relying party verifies the token with the public keys in tsiam's JWKS. It finds them in one of three ways:
+   - **Published to a bucket:** tsiam writes the discovery document and JWKS to S3, Google Cloud Storage, Azure Blob Storage, or a directory, for a static host to serve at `issuer.url`.
+   - **Tailscale Funnel:** tsiam serves them from its own node on the internet. The token endpoint is never reachable through Funnel.
+   - **Uploaded:** `tsiam jwks` prints the key set to upload to Google Cloud, OpenAI, or Anthropic.
 
-## ✨ Why tsiam
+## Quick start
 
-tsiam lets your applications authenticate themselves based on their Tailscale network identity—no passwords, API keys, or certificates to manage. Any machine on your Tailnet can request a signed JWT token that proves its identity.
+1. Create a key that encrypts the signing keys at rest:
 
-- **Zero-credential authentication**: Applications authenticate using their Tailscale identity, without secrets to rotate or leak
-- **Standard JWT tokens**: Works with any system that supports JWT/OIDC verification
-- **Tailscale-native security**: Token requests are only accepted from authenticated Tailscale nodes
-- **Public key verification**: Expose JWKS endpoints via Tailscale Funnel so external services can verify tokens
-- **Flexible key storage**: Store signing keys locally, in memory, or securely in Azure Key Vault
+   ```sh
+   tsiam keygen -o /etc/tsiam/encryption.key
+   ```
 
-### 💡 Use Cases
+2. Create `/etc/tsiam/tsiam.yaml`:
 
-- Grant access to cloud resources (databases, storage, APIs) based on Tailscale node identity
-- Enable service-to-service authentication
-- Replace static API keys with short-lived, identity-bound tokens
-- Integrate Tailscale identity with existing OIDC-compatible systems
-- Build zero-trust architectures where every request is authenticated
+   ```yaml
+   tailscale:
+     state_dir: /var/lib/tsiam/tailscale
+     tags: [tag:tsiam]
+   issuer:
+     url: https://oidc.example.com
+     audiences: [sts.amazonaws.com, api://AzureADTokenExchange]
+   signing:
+     bucket: file:///var/lib/tsiam/keys
+     encryption_key: hpke:///etc/tsiam/encryption.key
+   publish:
+     bucket: s3://oidc-example-com?region=us-east-1
+   ```
 
-## 🔐 tsiam vs tsidp
+3. Start tsiam. The auth key is only needed for the first login:
 
-Tailscale's own [tsidp](https://pkg.go.dev/tailscale.com/tsidp) is an OIDC identity provider, designed for **human authentication**. A solution leverages tsidp so that users can log in using their Tailscale identity.
+   ```sh
+   TSIAM_TAILSCALE_AUTH_KEY=tskey-auth-... tsiam serve
+   ```
 
-tsiam is designed for **workload/machine identity**: it issues short-lived JWT assertion tokens on behalf of a Tailscale *node* (a machine), which the workload then exchanges for credentials with cloud providers (AWS, Azure, GCP) or other services via workload identity federation. This is comparable to AWS IAM roles, Azure Managed Identity / Workload Identity, GitHub Actions identity federation, etc. The subject is the node's Tailscale identity, not a human user.
+   Or with Docker, where every option can come from the environment:
 
-## 📘 Docs
+   ```sh
+   docker run -d --name tsiam \
+     -v tsiam-state:/var/lib/tsiam \
+     -e TSIAM_TAILSCALE_AUTH_KEY=tskey-auth-... \
+     -e TSIAM_ISSUER_URL=https://oidc.example.com \
+     -e TSIAM_ISSUER_AUDIENCES=sts.amazonaws.com,api://AzureADTokenExchange \
+     -e TSIAM_PUBLISH_BUCKET='s3://oidc-example-com?region=us-east-1' \
+     ghcr.io/<owner>/tsiam:latest
+   ```
 
-The documentation is available at [`https://tsiam.italypaleale.me`](https://tsiam.italypaleale.me).
+4. Grant nodes the audiences they may request, in the Tailscale ACL policy:
 
-- [Quickstart](https://tsiam.italypaleale.me/docs/quickstart)
-- [Getting a token](https://tsiam.italypaleale.me/docs/getting-a-token)
-- [Configuration](https://tsiam.italypaleale.me/docs/configuration)
-- [Audience Authorization](https://tsiam.italypaleale.me/docs/audience-authorization)
-- [Tailscale Funnel](https://tsiam.italypaleale.me/docs/tailscale-funnel)
-- [What is workload identity?](https://tsiam.italypaleale.me/concepts/workload-identity)
+   ```json
+   {
+     "grants": [
+       {
+         "src": ["tag:ci"],
+         "dst": ["tag:tsiam"],
+         "ip": ["tcp:443"],
+         "app": {
+           "github.com/italypaleale/tsiam": [{ "audiences": ["sts.amazonaws.com"] }]
+         }
+       }
+     ]
+   }
+   ```
 
-## License
+5. From a node with the `tag:ci` tag, get a token:
 
-This project is licensed under the MIT License.
+   ```sh
+   tsiam token --server tsiam --audience sts.amazonaws.com
+   ```
+
+## Configuration
+
+The configuration is read with [viper](https://github.com/spf13/viper) from three sources, in this order of precedence:
+
+1. **Flags of `tsiam serve`:** `--hostname`, `--state-dir`, `--funnel`, `--issuer-url`, `--log-level`, and `--log-format`.
+2. **Environment variables:** `TSIAM_` plus the option's path in capitals, with dots as underscores. For example, `issuer.audiences` is `TSIAM_ISSUER_AUDIENCES`, and lists are comma-separated.
+3. **A configuration file:** `tsiam.yaml`, `tsiam.toml`, or `tsiam.json`, from the current directory, `~/.config/tsiam`, or `/etc/tsiam`. Pass `--config` or set `TSIAM_CONFIG` to use another file. The file is optional, and unknown options are an error.
+
+[tsiam.example.yaml](tsiam.example.yaml) lists every option with its default. The ones you'll set most often:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `issuer.audiences` | | Audiences tokens can be issued for (required) |
+| `issuer.url` | `https://<node name>` | Public issuer URL; the `iss` claim |
+| `issuer.ttl` | `5m` | Token lifetime, from 1m to 1h |
+| `issuer.subject` | `node_id` | `sub` claim: `node_id`, `node_name`, or `grant` |
+| `signing.algorithms` | `[RS256]` | One key per algorithm; the first is the default |
+| `signing.bucket` | | Where private keys are stored (required); `mem://` keeps them in memory |
+| `signing.encryption_key` | | `hpke://` key that encrypts stored keys |
+| `publish.bucket` | | Where the discovery document and JWKS are written |
+| `tailscale.funnel` | `false` | Serve the discovery document and JWKS with Funnel |
+
+`tsiam serve` logs warnings for settings that work but deserve attention, such as an issuer that relying parties can't reach.
+
+## Access control
+
+A node gets a token only if both are true:
+
+1. The audience is in `issuer.audiences`.
+2. One of the node's grants for the `github.com/italypaleale/tsiam` app capability lists the audience. With `issuer.require_grant: false`, nodes without any such grant can request every audience in `issuer.audiences`.
+
+A grant is an object with `audiences` and, optionally, `subject`. Grants with other fields are skipped and logged.
+
+With `issuer.subject: grant`, the `sub` claim is the `subject` of the grants that allow the audience. That way, a group of nodes can share one identity at the relying party. If those grants set different subjects, the request is refused. Without a subject, `sub` is the node ID.
+
+```json
+"github.com/italypaleale/tsiam": [{ "audiences": ["sts.amazonaws.com"], "subject": "ci-runners" }]
+```
+
+Subjects are limited to 127 bytes, the most Google Cloud accepts for `google.subject`.
+
+## Getting tokens
+
+`tsiam token` runs on the node that needs the token, and talks to tsiam over the tailnet:
+
+```sh
+# Print a token
+tsiam token --server tsiam --audience sts.amazonaws.com
+
+# Keep a token file fresh, for SDKs that read one
+tsiam token --server tsiam --audience sts.amazonaws.com --output /run/tsiam/aws.jwt --refresh
+```
+
+With `--refresh`, it replaces the file at half the token's lifetime, so the file always holds a valid token. `--lifetime` asks for a shorter token. Every flag can also be set as an environment variable, such as `TSIAM_TOKEN_SERVER` or `TSIAM_TOKEN_AUDIENCE`.
+
+Any HTTP client works too. Send a POST with a JSON body:
+
+```sh
+curl -fsS https://tsiam.example.ts.net/v1/token \
+  -H 'Content-Type: application/json' \
+  -d '{"audience":"sts.amazonaws.com"}'
+```
+
+```json
+{
+  "token": "eyJhbGciOiJSUzI1NiIs...",
+  "algorithm": "RS256",
+  "audience": "sts.amazonaws.com",
+  "subject": "nABC123CNTRL",
+  "issued_at": "2026-12-16T12:00:00Z",
+  "expires_at": "2026-12-16T12:05:00Z"
+}
+```
+
+The request has these fields. Only `audience` is required:
+
+| Field | Description |
+| --- | --- |
+| `audience` | Audience of the token, the `aud` claim |
+| `algorithm` | One of `signing.algorithms`; the first by default |
+| `lifetime_seconds` | Lifetime, at least 60; tokens never live longer than `issuer.ttl` |
+
+Clients that can only send GET requests, such as Google Cloud's URL-sourced credentials, can pass the same fields as query parameters. They must also send the header `Tsiam-Request: true`:
+
+```sh
+curl -fsS -H 'Tsiam-Request: true' 'https://tsiam.example.ts.net/v1/token?audience=sts.amazonaws.com&lifetime_seconds=120'
+```
+
+Web pages can't get tokens: they can only send a JSON body or a custom header after a CORS preflight, which tsiam never answers. Requests with browser headers (`Origin`, `Sec-Fetch-*`) are refused too.
+
+The response always has the actual expiry in `expires_at`, which can be earlier than requested.
+
+### Token contents
+
+```jsonc
+{
+  "iss": "https://oidc.example.com",
+  "sub": "nABC123CNTRL",            // see issuer.subject
+  "aud": "sts.amazonaws.com",       // always a single string
+  "iat": 1797422400,
+  "nbf": 1797422400,
+  "exp": 1797422700,
+  "jti": "Yb3h0Ry1oQ...",
+  "tailscale": {                    // see issuer.claim
+    "node_id": "nABC123CNTRL",
+    "node_name": "runner-1.example.ts.net",
+    "host": "runner-1",
+    "tailnet": "example.ts.net",
+    "addresses": ["100.64.0.5", "fd7a:115c:a1e0::5"],
+    "tags": ["tag:ci"],             // or "user" for untagged nodes
+    "grants": []                    // with issuer.include_grants
+  }
+}
+```
+
+A token never outlives the Tailscale key of the node it was issued to.
+
+### Errors
+
+Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`), with a `type` of `urn:tsiam:problem:<name>`:
+
+| Status | Name | Meaning |
+| --- | --- | --- |
+| 400 | `invalid-request`, `missing-audience`, `invalid-audience` | The body isn't a valid token request |
+| 400 | `unknown-algorithm` | No key for the requested algorithm |
+| 400 | `invalid-lifetime` | `lifetime_seconds` isn't a whole number of seconds, at least 60 |
+| 400 | `missing-request-header` | A GET request doesn't have `Tsiam-Request: true` |
+| 403 | `browser-request` | The request came from a web browser |
+| 403 | `unknown-node`, `foreign-node` | The caller isn't a node of this tailnet |
+| 403 | `expired-node-key`, `restricted-node` | The node's key has expired, or the node is restricted |
+| 403 | `audience-not-configured` | The audience isn't in `issuer.audiences` |
+| 403 | `audience-not-granted` | The node's grants don't allow the audience |
+| 403 | `ambiguous-subject` | The grants that allow the audience set different subjects |
+| 405 | `method-not-allowed` | A HEAD request to the token endpoint |
+| 413, 415 | `body-too-large`, `unsupported-media-type` | The body is over 4 KiB, or isn't JSON |
+| 429 | `rate-limited` | The node made more than `issuer.rate_limit` requests in a minute |
+
+## Endpoints
+
+| Endpoint | Reachable from | Description |
+| --- | --- | --- |
+| `POST /v1/token` | Tailnet | Issues tokens, with a JSON body |
+| `GET /v1/token` | Tailnet | Issues tokens, with query parameters and `Tsiam-Request: true` |
+| `GET /.well-known/openid-configuration` | Tailnet, Funnel | Discovery document |
+| `GET /.well-known/jwks.json` | Tailnet, Funnel | Public signing keys |
+| `GET /health` | Tailnet | Answers `ok` |
+
+## Making the keys available
+
+Relying parties outside the tailnet need the discovery document and JWKS. Choose one of these:
+
+### Publish to a bucket
+
+Set `issuer.url` to the public HTTPS URL of a static host, and `publish.bucket` to the bucket it serves. At every start, tsiam writes `.well-known/openid-configuration` and `.well-known/jwks.json` to the bucket, under the issuer URL's path. Change that with `publish.prefix`.
+
+| Host | `issuer.url` | `publish.bucket` |
+| --- | --- | --- |
+| Amazon S3 with CloudFront | `https://oidc.example.com` | `s3://BUCKET?region=REGION` |
+| Amazon S3, public objects | `https://BUCKET.s3.REGION.amazonaws.com` | `s3://BUCKET?region=REGION` |
+| Google Cloud Storage | `https://storage.googleapis.com/BUCKET` | `gs://BUCKET`, with `publish.prefix: /` |
+| Azure static website | `https://ACCOUNT.z13.web.core.windows.net` | `azblob://$web?storage_account=ACCOUNT` |
+| Any web server | `https://oidc.example.com` | `file:///var/www/oidc` |
+
+The host must serve the files over HTTPS with a certificate from a public certificate authority. tsiam only writes the objects: make them readable with the bucket's policy or the CDN's settings.
+
+When the keys change, the published JWKS keeps the earlier public keys for one token lifetime, so tokens signed just before a restart still verify.
+
+### Tailscale Funnel
+
+Set `tailscale.funnel: true`, and leave `issuer.url` empty. The discovery document and JWKS are then public at `https://tsiam.example.ts.net`. Funnel must be [enabled for the node](https://tailscale.com/kb/1223/funnel) in the ACL policy.
+
+### Upload the keys
+
+`tsiam jwks` prints the JWKS, creating the keys if they don't exist yet. Google Cloud, OpenAI, and Anthropic accept an uploaded key set. Upload it again whenever the keys change. AWS and Microsoft Entra ID always fetch the keys from the issuer.
+
+## Relying parties
+
+Run `tsiam token --refresh` on the node to keep a token file fresh, then point the SDK at it. These examples use `issuer.url: https://oidc.example.com` and the default `sub`, the node ID.
+
+### AWS
+
+1. Create an IAM OIDC identity provider with the issuer URL and the audience `sts.amazonaws.com`:
+
+   ```sh
+   aws iam create-open-id-connect-provider --url https://oidc.example.com --client-id-list sts.amazonaws.com
+   ```
+
+2. Create a role that trusts it, with conditions on the audience and subject:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": { "Federated": "arn:aws:iam::ACCOUNT:oidc-provider/oidc.example.com" },
+     "Action": "sts:AssumeRoleWithWebIdentity",
+     "Condition": {
+       "StringEquals": {
+         "oidc.example.com:aud": "sts.amazonaws.com",
+         "oidc.example.com:sub": "nABC123CNTRL"
+       }
+     }
+   }
+   ```
+
+3. On the node:
+
+   ```sh
+   tsiam token --server tsiam --audience sts.amazonaws.com -o /run/tsiam/aws.jwt --refresh &
+   export AWS_ROLE_ARN=arn:aws:iam::ACCOUNT:role/ROLE
+   export AWS_WEB_IDENTITY_TOKEN_FILE=/run/tsiam/aws.jwt
+   ```
+
+AWS fetches the keys from the issuer, so publish them or use Funnel.
+
+### Microsoft Entra ID
+
+1. Add a federated identity credential to an app registration or a user-assigned managed identity. Its subject must match `sub` exactly:
+
+   ```sh
+   az identity federated-credential create --name tsiam-runner-1 \
+     --identity-name IDENTITY --resource-group GROUP \
+     --issuer https://oidc.example.com --subject nABC123CNTRL \
+     --audiences api://AzureADTokenExchange
+   ```
+
+2. On the node:
+
+   ```sh
+   tsiam token --server tsiam --audience api://AzureADTokenExchange -o /run/tsiam/azure.jwt --refresh &
+   export AZURE_CLIENT_ID=CLIENT_ID AZURE_TENANT_ID=TENANT_ID
+   export AZURE_FEDERATED_TOKEN_FILE=/run/tsiam/azure.jwt
+   ```
+
+Entra ID only supports RS256, so keep it in `signing.algorithms`. It fetches the keys from the issuer, so publish them or use Funnel.
+
+### Google Cloud
+
+1. Create a workload identity pool provider. Add `--jwk-json-path` with the output of `tsiam jwks` if the issuer isn't public:
+
+   ```sh
+   gcloud iam workload-identity-pools providers create-oidc tsiam \
+     --location=global --workload-identity-pool=POOL \
+     --issuer-uri=https://oidc.example.com \
+     --attribute-mapping='google.subject=assertion.sub,attribute.tailnet=assertion.tailscale.tailnet'
+   ```
+
+2. Add `https://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/POOL/providers/tsiam` to `issuer.audiences`. It's the provider's default audience.
+
+3. Create a credential configuration that gets tokens from tsiam directly. Google's client libraries then call tsiam whenever they need a token, so no token file or `tsiam token` process is needed:
+
+   ```sh
+   gcloud iam workload-identity-pools create-cred-config \
+     projects/NUMBER/locations/global/workloadIdentityPools/POOL/providers/tsiam \
+     --credential-source-url='https://tsiam.example.ts.net/v1/token?audience=https%3A%2F%2Fiam.googleapis.com%2Fprojects%2FNUMBER%2Flocations%2Fglobal%2FworkloadIdentityPools%2FPOOL%2Fproviders%2Ftsiam' \
+     --credential-source-headers=Tsiam-Request=true \
+     --credential-source-type=json --credential-source-field-name=token \
+     --output-file=gcp-credentials.json
+   export GOOGLE_APPLICATION_CREDENTIALS=gcp-credentials.json
+   ```
+
+   Or read a token file that `tsiam token --refresh` keeps fresh, with `--credential-source-file=/run/tsiam/gcp.jwt`.
+
+### OpenAI
+
+1. In the OpenAI organization settings, create a Workload Identity Provider with the issuer URL and an audience, such as `https://api.openai.com/v1`. Use discovery, or upload the output of `tsiam jwks`.
+2. Map the provider to a project service account, matching on `sub`.
+3. Add the audience to `issuer.audiences`. On the node, run `tsiam token --audience https://api.openai.com/v1 -o /run/tsiam/openai.jwt --refresh`, and give the SDK a workload identity provider that reads the file. Pass it the IDs from `OPENAI_IDENTITY_PROVIDER_ID` and `OPENAI_SERVICE_ACCOUNT_ID`.
+
+### Anthropic
+
+1. In the Claude Console, under **Settings → Workload identity**, connect a workload with **Custom OIDC**. Set the issuer URL exactly as `issuer.url`, without a trailing slash. Use discovery, or paste the output of `tsiam jwks`.
+2. Create a federation rule that matches the subject and the audience `https://api.anthropic.com`, for a service account.
+3. On the node:
+
+   ```sh
+   tsiam token --server tsiam --audience https://api.anthropic.com -o /run/tsiam/anthropic.jwt --refresh &
+   export ANTHROPIC_IDENTITY_TOKEN_FILE=/run/tsiam/anthropic.jwt
+   export ANTHROPIC_FEDERATION_RULE_ID=fdrl_... ANTHROPIC_ORGANIZATION_ID=ORG_ID
+   ```
+
+Anthropic accepts each token only once, because every tsiam token has a unique `jti`. The SDK rereads the file for each exchange, and `--refresh` keeps a new token there. Anthropic also rejects tokens that live longer than an hour, which is `issuer.ttl`'s limit.
+
+## Signing keys
+
+tsiam keeps one private key per algorithm in `signing.algorithms`, in the `signing.bucket` [gocloud.dev bucket](https://gocloud.dev/howto/blob/). Keys are created at the first start, and loaded afterwards. Objects are named after the algorithm, such as `rs256.key`.
+
+| Algorithms | Key | Documented as accepted by |
+| --- | --- | --- |
+| `RS256` (default) | RSA, `signing.rsa_bits` bits (3072) | AWS, Microsoft Entra ID, Google Cloud, Anthropic |
+| `RS384`, `RS512` | RSA | AWS, Anthropic |
+| `PS256`, `PS384`, `PS512` | RSA | Anthropic |
+| `ES256` | ECDSA P-256 | AWS, Google Cloud, Anthropic |
+| `ES384`, `ES512` | ECDSA P-384, P-521 | AWS, Anthropic |
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | ML-DSA (`AKP` JWK) | Relying parties that support draft-ietf-cose-dilithium |
+
+OpenAI doesn't publish its list of algorithms, but its own guides use RS256, RS512, ES256, and ES384 tokens.
+
+ML-DSA keys appear in the JWKS, and relying parties that don't support them may reject the whole key set.
+
+`signing.encryption_key` encrypts keys before they're stored, with tsiam's gocloud.dev secrets driver for HPKE with ML-KEM. Create a key with `tsiam keygen`, and pass it as a file (`hpke:///path`) or an environment variable (`hpke://env/NAME`).
+
+With `signing.bucket: mem://`, keys never leave memory, and every start creates new ones. Combine it with `publish.bucket`, so relying parties get the new public keys. Run a single instance, because each instance would have its own keys.
+
+To rotate keys, delete their objects and restart tsiam.
+
+## Observability
+
+Logs go to stdout: text on a terminal, JSON otherwise (`log.format`). Metrics, traces, and logs are exported with OpenTelemetry when the standard variables are set, such as `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_METRICS_EXPORTER=otlp`. The `tsiam.tokens.issued` counter has `audience` and `algorithm` attributes, and `node` with `metrics.node_attribute`.
+
+## Development
+
+Requires Go 1.27.
+
+```sh
+make test         # unit tests
+make test-race    # with the race detector
+make lint         # golangci-lint
+make build        # binary in .bin/
+```
+
+| Path | Contents |
+| --- | --- |
+| `cmd/` | Commands (cobra): `serve`, `jwks`, `token`, `keygen`, `version` |
+| `internal/config/` | Configuration (viper) |
+| `internal/signing/` | Keys, signing methods, token issuer, JWKS |
+| `internal/oidc/` | Discovery document |
+| `internal/publish/` | Writing the documents to a bucket |
+| `internal/keystore/` | Private keys in gocloud.dev buckets |
+| `internal/hpkekeeper/` | gocloud.dev secrets driver for HPKE |
+| `internal/authz/` | Tailscale ACL grants |
+| `internal/tailnet/` | Tailscale node, caller identity, Funnel |
+| `internal/server/` | HTTP API |
+| `internal/telemetry/` | Logs, metrics, traces |

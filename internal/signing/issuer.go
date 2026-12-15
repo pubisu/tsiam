@@ -1,0 +1,159 @@
+package signing
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// ErrUnknownAlgorithm means a token was requested with an algorithm the issuer has no key for.
+var ErrUnknownAlgorithm = errors.New("no signing key for the algorithm")
+
+// Issuer signs tokens with one key per algorithm.
+type Issuer struct {
+	issuer string
+	claim  string
+	keys   []*Key
+	now    func() time.Time
+}
+
+// IssuerOptions configures NewIssuer.
+type IssuerOptions struct {
+	// Value of the iss claim
+	Issuer string
+	// Name of the claim that holds Request.Identity
+	Claim string
+	// Signing keys, one per algorithm; the first is the default
+	Keys []*Key
+	// Clock; time.Now if nil
+	Now func() time.Time
+}
+
+// NewIssuer creates an issuer.
+func NewIssuer(opts IssuerOptions) (*Issuer, error) {
+	switch {
+	case opts.Issuer == "":
+		return nil, errors.New("issuer needs an iss value")
+	case opts.Claim == "":
+		return nil, errors.New("issuer needs an identity claim name")
+	case len(opts.Keys) == 0:
+		return nil, errors.New("issuer needs at least one key")
+	}
+	seen := map[string]bool{}
+	for _, k := range opts.Keys {
+		if seen[k.Algorithm()] {
+			return nil, fmt.Errorf("issuer has two keys for %s", k.Algorithm())
+		}
+		seen[k.Algorithm()] = true
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Issuer{issuer: opts.Issuer, claim: opts.Claim, keys: opts.Keys, now: now}, nil
+}
+
+// URL returns the issuer URL, the value of the iss claim.
+func (i *Issuer) URL() string { return i.issuer }
+
+// Claim returns the name of the identity claim.
+func (i *Issuer) Claim() string { return i.claim }
+
+// Keys returns the signing keys; the first is the default.
+func (i *Issuer) Keys() []*Key { return i.keys }
+
+// Algorithms returns the algorithms the issuer signs with; the first is the default.
+func (i *Issuer) Algorithms() []string {
+	algs := make([]string, len(i.keys))
+	for n, k := range i.keys {
+		algs[n] = k.Algorithm()
+	}
+	return algs
+}
+
+// Request describes a token to issue.
+type Request struct {
+	// Signature algorithm; the issuer's default if empty
+	Algorithm string
+	Subject   string
+	Audience  string
+	Lifetime  time.Duration
+	// Value of the identity claim, encoded as JSON
+	Identity any
+}
+
+// Token is an issued token.
+type Token struct {
+	// Compact serialization of the JWT
+	Raw string
+	// Value of the jti claim
+	ID        string
+	Algorithm string
+	KeyID     string
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+}
+
+// Issue signs a new token.
+func (i *Issuer) Issue(req Request) (Token, error) {
+	switch {
+	case req.Subject == "":
+		return Token{}, errors.New("token needs a subject")
+	case req.Audience == "":
+		return Token{}, errors.New("token needs an audience")
+	case req.Lifetime < time.Second:
+		return Token{}, errors.New("token needs a lifetime of at least one second")
+	}
+
+	key := i.keys[0]
+	if req.Algorithm != "" {
+		key = nil
+		for _, k := range i.keys {
+			if k.Algorithm() == req.Algorithm {
+				key = k
+				break
+			}
+		}
+		if key == nil {
+			return Token{}, ErrUnknownAlgorithm
+		}
+	}
+
+	idBytes := make([]byte, 18)
+	_, err := rand.Read(idBytes)
+	if err != nil {
+		return Token{}, fmt.Errorf("failed to generate a token ID: %w", err)
+	}
+	issuedAt := i.now().Truncate(time.Second)
+	t := Token{
+		ID:        base64.RawURLEncoding.EncodeToString(idBytes),
+		Algorithm: key.Algorithm(),
+		KeyID:     key.ID(),
+		IssuedAt:  issuedAt,
+		ExpiresAt: issuedAt.Add(req.Lifetime.Truncate(time.Second)),
+	}
+
+	// aud is a single string: every relying party accepts that form
+	jt := jwt.NewWithClaims(key.alg.method, jwt.MapClaims{
+		"iss":   i.issuer,
+		"sub":   req.Subject,
+		"aud":   req.Audience,
+		"iat":   t.IssuedAt.Unix(),
+		"nbf":   t.IssuedAt.Unix(),
+		"exp":   t.ExpiresAt.Unix(),
+		"jti":   t.ID,
+		i.claim: req.Identity,
+	})
+	jt.Header["kid"] = key.ID()
+
+	raw, err := jt.SignedString(key.priv)
+	if err != nil {
+		return Token{}, fmt.Errorf("failed to sign token: %w", err)
+	}
+	t.Raw = raw
+	return t, nil
+}

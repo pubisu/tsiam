@@ -1,59 +1,47 @@
-name: Continuous Integration
+name: CI
 
 on:
   push:
-    branches:
-      - master
-      - main
-      - v*
+    branches: [main]
   pull_request:
-    branches:
-      - master
-      - main
-      - v*
+
+permissions:
+  contents: read
 
 jobs:
-
   test:
-    name: Test
-    runs-on: ubuntu-26.04
-
-    permissions:
-      contents: read
-
-    env:
-      CGO_ENABLED: "0"
-
+    runs-on: ubuntu-latest
     steps:
-
-      - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
-          persist-credentials: false
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: make test-race
+      - run: make vulncheck
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
-
-      - name: Check Go dependency minimum age
-        run: |
-          go tool gomod-age
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
         with:
-          version-file: .golangci-lint-version
+          version: latest
 
-      - name: Check diff
-        run: |
-          echo "If this fails, please run 'make gen-config' to fix"
-          make check-config-diff
-
-      - name: Test
-        run: |
-          make test-race
-
-      - name: Check for known vulnerabilities
-        run: |
-          make vulncheck
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [linux/amd64, linux/arm64, darwin/arm64, windows/amd64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: GOOS="${TARGET%/*}" GOARCH="${TARGET#*/}" make build

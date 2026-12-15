@@ -1,12 +1,20 @@
-# Create writable state directories for user 65532
-# This stage only creates directories, so it runs on the build platform without emulation
-FROM --platform=$BUILDPLATFORM gcr.io/distroless/static-debian13:debug-nonroot@sha256:3e7f48d714a3298b4df1a69fbc8809dd6fadd16c306838862fffc2895b168158 AS dirs
-RUN ["/busybox/mkdir", "-p", "-m", "0700", "/tmp/rootfs/etc/tsiam/tsnet", "/tmp/rootfs/var/lib/tsiam"]
+# syntax=docker/dockerfile:1
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
-# TARGETARCH is set automatically when using BuildKit
-ARG TARGETARCH
-COPY --from=dirs --chown=65532:65532 /tmp/rootfs/etc/ /etc/
-COPY --from=dirs --chown=65532:65532 /tmp/rootfs/var/lib/ /var/lib/
-COPY --chmod=0555 .bin/linux-${TARGETARCH}/tsiam /bin/tsiam
-ENTRYPOINT ["/bin/tsiam"]
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
+ARG TARGETOS TARGETARCH VERSION=dev COMMIT="" BUILD_DATE=""
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+      -ldflags "-s -w -X github.com/italypaleale/tsiam/internal/buildinfo.Version=${VERSION} -X github.com/italypaleale/tsiam/internal/buildinfo.Commit=${COMMIT} -X github.com/italypaleale/tsiam/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+      -o /out/tsiam ./cmd
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/tsiam /usr/local/bin/tsiam
+# Options can come from TSIAM_* variables, or from /etc/tsiam/tsiam.yaml
+ENV TSIAM_TAILSCALE_STATE_DIR=/var/lib/tsiam/tailscale \
+    TSIAM_SIGNING_BUCKET=file:///var/lib/tsiam/keys
+VOLUME ["/var/lib/tsiam"]
+ENTRYPOINT ["/usr/local/bin/tsiam"]
+CMD ["serve"]

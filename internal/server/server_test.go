@@ -1,0 +1,774 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"tailscale.com/tailcfg"
+
+	"github.com/italypaleale/tsiam/internal/authz"
+	"github.com/italypaleale/tsiam/internal/config"
+	"github.com/italypaleale/tsiam/internal/oidc"
+	"github.com/italypaleale/tsiam/internal/signing"
+	"github.com/italypaleale/tsiam/internal/tailnet"
+)
+
+const (
+	testHost   = "tsiam.example.ts.net"
+	testIssuer = "https://oidc.example.com"
+	testRemote = "100.64.1.1:41000"
+	audAWS     = "sts.amazonaws.com"
+	audAPI     = "https://api.example.com"
+)
+
+var testNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+// Test-only headers that stand in for how a connection reached the node
+const (
+	hdrFunnel  = "X-Test-Funnel-Client"
+	hdrUnknown = "X-Test-Unknown-Conn"
+)
+
+func testClassify(r *http.Request) tailnet.Conn {
+	if r.Header.Get(hdrUnknown) != "" {
+		return tailnet.Conn{}
+	}
+	client := r.Header.Get(hdrFunnel)
+	if client != "" {
+		return tailnet.Conn{Known: true, Funnel: true, FunnelClient: netip.MustParseAddr(client)}
+	}
+	return tailnet.Conn{Known: true}
+}
+
+var (
+	keysOnce sync.Once
+	esKey    *signing.Key
+	rsKey    *signing.Key
+)
+
+func testKeys(t *testing.T) (*signing.Key, *signing.Key) {
+	t.Helper()
+	keysOnce.Do(func() {
+		var err error
+		esKey, err = signing.GenerateKey("ES256", signing.GenerateOptions{})
+		if err != nil {
+			panic(err)
+		}
+		rsKey, err = signing.GenerateKey("RS256", signing.GenerateOptions{RSABits: 2048})
+		if err != nil {
+			panic(err)
+		}
+	})
+	return esKey, rsKey
+}
+
+func grants(raw ...string) tailcfg.PeerCapMap {
+	msgs := make([]tailcfg.RawMessage, len(raw))
+	for i, r := range raw {
+		msgs[i] = tailcfg.RawMessage(r)
+	}
+	return tailcfg.PeerCapMap{authz.Capability: msgs}
+}
+
+func webNode() tailnet.Identity {
+	return tailnet.Identity{
+		NodeID:    "nWEB",
+		Name:      "web.example.ts.net",
+		IP4:       "100.64.1.1",
+		IP6:       "fd7a:115c:a1e0::1",
+		LoginName: "alice@example.com",
+		CapMap:    grants(`{"audiences":["sts.amazonaws.com"]}`),
+	}
+}
+
+func testConfig() *config.Config {
+	return &config.Config{
+		Tailscale: config.Tailscale{Hostname: "tsiam", Funnel: true},
+		Issuer: config.Issuer{
+			URL:          testIssuer,
+			Audiences:    []string{audAWS, audAPI},
+			TTL:          5 * time.Minute,
+			RequireGrant: true,
+			Subject:      config.SubjectNodeID,
+			Claim:        config.DefaultClaim,
+			RateLimit:    60,
+		},
+		Signing: config.Signing{Algorithms: []string{"ES256", "RS256"}, RSABits: 2048, Bucket: "mem://"},
+		Log:     config.Log{Level: "info", Format: "text"},
+	}
+}
+
+type harness struct {
+	srv     *Server
+	cfg     *config.Config
+	node    tailnet.Identity
+	whoErr  error
+	reader  *sdkmetric.ManualReader
+	logs    strings.Builder
+	lastArg string
+}
+
+func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
+	t.Helper()
+	cfg := testConfig()
+	if mutate != nil {
+		mutate(cfg)
+	}
+	_, err := cfg.Validate()
+	require.NoError(t, err)
+
+	es, rs := testKeys(t)
+	issuer, err := signing.NewIssuer(signing.IssuerOptions{
+		Issuer: cfg.Issuer.URL,
+		Claim:  cfg.Issuer.Claim,
+		Keys:   []*signing.Key{es, rs},
+		Now:    func() time.Time { return testNow },
+	})
+	require.NoError(t, err)
+
+	h := &harness{cfg: cfg, node: webNode(), reader: sdkmetric.NewManualReader()}
+	h.srv, err = New(Options{
+		Config:   cfg,
+		Hostname: testHost,
+		Issuer:   issuer,
+		WhoIs: func(_ context.Context, remoteAddr string) (tailnet.Identity, error) {
+			h.lastArg = remoteAddr
+			return h.node, h.whoErr
+		},
+		Classify: testClassify,
+		Meter:    sdkmetric.NewMeterProvider(sdkmetric.WithReader(h.reader)).Meter("test"),
+		Logger:   slog.New(slog.NewTextHandler(&h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Now:      func() time.Time { return testNow },
+	})
+	require.NoError(t, err)
+	return h
+}
+
+func (h *harness) send(method string, target string, body string, headers map[string]string) *httptest.ResponseRecorder {
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, r)
+	req.Host = testHost
+	req.RemoteAddr = testRemote
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+var jsonHeaders = map[string]string{"Content-Type": "application/json"}
+
+// Requests a token with a JSON body
+func (h *harness) token(body string) *httptest.ResponseRecorder {
+	return h.send(http.MethodPost, PathToken, body, jsonHeaders)
+}
+
+// Returns the slug of a problem response
+func problemType(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+	var p problem
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p), rec.Body.String())
+	assert.NotEmpty(t, p.Title)
+	assert.Equal(t, rec.Code, p.Status)
+	return strings.TrimPrefix(p.Type, "urn:tsiam:problem:")
+}
+
+// Verifies the token in a successful response and returns its claims
+func verify(t *testing.T, rec *httptest.ResponseRecorder) (TokenResponse, jwt.MapClaims) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp TokenResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	es, rs := testKeys(t)
+	claims := jwt.MapClaims{}
+	_, err := jwt.NewParser(
+		jwt.WithValidMethods([]string{"ES256", "RS256"}),
+		jwt.WithIssuer(testIssuer),
+		jwt.WithTimeFunc(func() time.Time { return testNow }),
+	).ParseWithClaims(resp.Token, claims, func(tok *jwt.Token) (any, error) {
+		if tok.Header["kid"] == rs.ID() {
+			return rs.Public(), nil
+		}
+		return es.Public(), nil
+	})
+	require.NoError(t, err)
+	return resp, claims
+}
+
+func TestToken(t *testing.T) {
+	h := newHarness(t, nil)
+	rec := h.token(`{"audience":"sts.amazonaws.com"}`)
+	resp, claims := verify(t, rec)
+
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, testRemote, h.lastArg)
+
+	assert.Equal(t, "ES256", resp.Algorithm, "the first algorithm is the default")
+	assert.Equal(t, audAWS, resp.Audience)
+	assert.Equal(t, "nWEB", resp.Subject)
+	assert.Equal(t, testNow, resp.IssuedAt)
+	assert.Equal(t, testNow.Add(5*time.Minute), resp.ExpiresAt)
+
+	assert.Equal(t, "nWEB", claims["sub"])
+	assert.Equal(t, audAWS, claims["aud"])
+	assert.Equal(t, map[string]any{
+		"node_id":   "nWEB",
+		"node_name": "web.example.ts.net",
+		"host":      "web",
+		"tailnet":   "example.ts.net",
+		"addresses": []any{"100.64.1.1", "fd7a:115c:a1e0::1"},
+		"user":      "alice@example.com",
+	}, claims["tailscale"])
+	assert.Contains(t, h.logs.String(), "Issued a token")
+}
+
+func TestTokenAlgorithm(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com","algorithm":"RS256"}`))
+	assert.Equal(t, "RS256", resp.Algorithm)
+
+	rec := h.token(`{"audience":"sts.amazonaws.com","algorithm":"PS256"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "unknown-algorithm", problemType(t, rec))
+	assert.Contains(t, rec.Body.String(), "ES256, RS256")
+}
+
+func TestTokenIdentityClaim(t *testing.T) {
+	t.Run("tagged nodes have tags and no user", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.Claim = "ts" })
+		h.node.Tags = []string{"tag:ci"}
+		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		identity, ok := claims["ts"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, []any{"tag:ci"}, identity["tags"])
+		assert.NotContains(t, identity, "user")
+		assert.NotContains(t, claims, "tailscale")
+	})
+
+	t.Run("grants on request", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.IncludeGrants = true })
+		h.node.CapMap["example.com/other"] = []tailcfg.RawMessage{`{"secret":true}`}
+		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		identity, ok := claims["tailscale"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, []any{map[string]any{"audiences": []any{audAWS}}}, identity["grants"], "only tsiam grants are included")
+	})
+}
+
+func TestTokenRequestBody(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		headers map[string]string
+		status  int
+		want    string
+	}{
+		{"no content type", `{"audience":"sts.amazonaws.com"}`, nil, http.StatusUnsupportedMediaType, "unsupported-media-type"},
+		{"form", "audience=sts.amazonaws.com", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, http.StatusUnsupportedMediaType, "unsupported-media-type"},
+		{"text", `{"audience":"sts.amazonaws.com"}`, map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType, "unsupported-media-type"},
+		{"empty", "", jsonHeaders, http.StatusBadRequest, "invalid-request"},
+		{"not JSON", "nope", jsonHeaders, http.StatusBadRequest, "invalid-request"},
+		{"unknown field", `{"audience":"sts.amazonaws.com","scope":"x"}`, jsonHeaders, http.StatusBadRequest, "invalid-request"},
+		{"trailing data", `{"audience":"sts.amazonaws.com"}{}`, jsonHeaders, http.StatusBadRequest, "invalid-request"},
+		{"missing audience", `{}`, jsonHeaders, http.StatusBadRequest, "missing-audience"},
+		{"long audience", `{"audience":"` + strings.Repeat("a", config.MaxAudienceLength+1) + `"}`, jsonHeaders, http.StatusBadRequest, "invalid-audience"},
+		{"control characters", `{"audience":"a\nb"}`, jsonHeaders, http.StatusBadRequest, "invalid-audience"},
+		{"odd algorithm", `{"audience":"sts.amazonaws.com","algorithm":"RS256\u0000"}`, jsonHeaders, http.StatusBadRequest, "unknown-algorithm"},
+		{"too large", `{"audience":"` + strings.Repeat("a", maxBodyBytes) + `"}`, jsonHeaders, http.StatusRequestEntityTooLarge, "body-too-large"},
+		{"JSON with charset", `{"audience":"sts.amazonaws.com"}`, map[string]string{"Content-Type": "application/json; charset=utf-8"}, http.StatusOK, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			rec := h.send(http.MethodPost, PathToken, tt.body, tt.headers)
+			assert.Equal(t, tt.status, rec.Code, rec.Body.String())
+			if tt.want != "" {
+				assert.Equal(t, tt.want, problemType(t, rec))
+			}
+		})
+	}
+
+	t.Run("chunked body over the limit", func(t *testing.T) {
+		h := newHarness(t, nil)
+		req := httptest.NewRequest(http.MethodPost, PathToken, strings.NewReader(`{"audience":"`+strings.Repeat("a", maxBodyBytes)+`"}`))
+		req.Host = testHost
+		req.RemoteAddr = testRemote
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	})
+}
+
+func TestTokenBrowsers(t *testing.T) {
+	h := newHarness(t, nil)
+	for _, hdr := range browserHeaders {
+		rec := h.send(http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, map[string]string{"Content-Type": "application/json", hdr: "x"})
+		assert.Equal(t, "browser-request", problemType(t, rec), hdr)
+	}
+	for _, hdr := range browserHeaders {
+		rec := h.send(http.MethodGet, PathToken+"?audience=sts.amazonaws.com", "", map[string]string{HeaderRequest: "true", hdr: "x"})
+		assert.Equal(t, "browser-request", problemType(t, rec), hdr)
+	}
+	assert.Equal(t, http.StatusMethodNotAllowed, h.send(http.MethodPut, PathToken, "", nil).Code)
+	assert.Equal(t, http.StatusMethodNotAllowed, h.send(http.MethodOptions, PathToken, "", nil).Code, "CORS preflights are never answered")
+}
+
+// GET requests with the header, the way Google Cloud's URL-sourced credentials send them
+func (h *harness) getToken(query string) *httptest.ResponseRecorder {
+	return h.send(http.MethodGet, PathToken+"?"+query, "", map[string]string{HeaderRequest: "true"})
+}
+
+func TestTokenGet(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, claims := verify(t, h.getToken("audience=sts.amazonaws.com&algorithm=RS256&lifetime_seconds=120"))
+	assert.Equal(t, "RS256", resp.Algorithm)
+	assert.Equal(t, audAWS, claims["aud"])
+	assert.Equal(t, testNow.Add(2*time.Minute), resp.ExpiresAt)
+
+	// URL-encoded audiences
+	assert.Equal(t, "audience-not-granted", problemType(t, h.getToken("audience=https%3A%2F%2Fapi.example.com")))
+	h.node.CapMap = grants(`{"audiences":["https://api.example.com"]}`)
+	verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com"))
+
+	tests := []struct {
+		name    string
+		query   string
+		headers map[string]string
+		status  int
+		want    string
+	}{
+		{"no header", "audience=sts.amazonaws.com", nil, http.StatusBadRequest, "missing-request-header"},
+		{"wrong header value", "audience=sts.amazonaws.com", map[string]string{HeaderRequest: "1"}, http.StatusBadRequest, "missing-request-header"},
+		{"no audience", "", map[string]string{HeaderRequest: "true"}, http.StatusBadRequest, "missing-audience"},
+		{"repeated audience", "audience=a&audience=b", map[string]string{HeaderRequest: "true"}, http.StatusBadRequest, "invalid-request"},
+		{"unknown parameter", "audience=sts.amazonaws.com&resource=x", map[string]string{HeaderRequest: "true"}, http.StatusBadRequest, "invalid-request"},
+		{"malformed query", "audience=%zz", map[string]string{HeaderRequest: "true"}, http.StatusBadRequest, "invalid-request"},
+		{"lifetime not a number", "audience=sts.amazonaws.com&lifetime_seconds=5m", map[string]string{HeaderRequest: "true"}, http.StatusBadRequest, "invalid-lifetime"},
+		{"unknown algorithm", "audience=sts.amazonaws.com&algorithm=PS256", map[string]string{HeaderRequest: "true"}, http.StatusBadRequest, "unknown-algorithm"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := h.send(http.MethodGet, PathToken+"?"+tt.query, "", tt.headers)
+			assert.Equal(t, tt.status, rec.Code, rec.Body.String())
+			assert.Equal(t, tt.want, problemType(t, rec))
+		})
+	}
+
+	t.Run("HEAD doesn't issue tokens", func(t *testing.T) {
+		rec := h.send(http.MethodHead, PathToken+"?audience=sts.amazonaws.com", "", map[string]string{HeaderRequest: "true"})
+		assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+		assert.Equal(t, "GET, POST", rec.Header().Get("Allow"))
+	})
+}
+
+func TestTokenLifetime(t *testing.T) {
+	h := newHarness(t, nil)
+	for body, want := range map[string]time.Duration{
+		`{"audience":"sts.amazonaws.com"}`:                         5 * time.Minute,
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":60}`:   time.Minute,
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":299}`:  299 * time.Second,
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":3600}`: 5 * time.Minute,
+	} {
+		resp, claims := verify(t, h.token(body))
+		assert.Equal(t, testNow.Add(want), resp.ExpiresAt, body)
+		assert.InDelta(t, float64(testNow.Add(want).Unix()), claims["exp"], 0, body)
+	}
+
+	for _, body := range []string{
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":59}`,
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":-1}`,
+	} {
+		assert.Equal(t, "invalid-lifetime", problemType(t, h.token(body)), body)
+	}
+	assert.Equal(t, "invalid-request", problemType(t, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":90.5}`)))
+
+	// The node's key expiry still wins
+	h.node.KeyExpiry = testNow.Add(90 * time.Second)
+	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":120}`))
+	assert.Equal(t, testNow.Add(90*time.Second), resp.ExpiresAt)
+}
+
+func TestTokenAudience(t *testing.T) {
+	h := newHarness(t, nil)
+	rec := h.token(`{"audience":"https://other.example.com"}`)
+	assert.Equal(t, "audience-not-configured", problemType(t, rec))
+	rec = h.token(`{"audience":"https://api.example.com"}`)
+	assert.Equal(t, "audience-not-granted", problemType(t, rec))
+	rec = h.token(`{"audience":" sts.amazonaws.com"}`)
+	assert.Equal(t, "audience-not-configured", problemType(t, rec), "audiences match exactly")
+}
+
+func TestTokenAuthorization(t *testing.T) {
+	t.Run("nodes without grants", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.node.CapMap = nil
+		assert.Equal(t, "audience-not-granted", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
+
+		h = newHarness(t, func(c *config.Config) { c.Issuer.RequireGrant = false })
+		h.node.CapMap = nil
+		verify(t, h.token(`{"audience":"https://api.example.com"}`))
+	})
+
+	t.Run("subject from grants", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
+		h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com"],"subject":"fleet"}`)
+		resp, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		assert.Equal(t, "fleet", claims["sub"])
+		assert.Equal(t, "fleet", resp.Subject)
+	})
+
+	t.Run("conflicting subjects", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
+		h.node.CapMap = grants(
+			`{"audiences":["sts.amazonaws.com"],"subject":"a"}`,
+			`{"audiences":["sts.amazonaws.com"],"subject":"b"}`,
+		)
+		assert.Equal(t, "ambiguous-subject", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
+	})
+
+	t.Run("subject from name", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectNodeName })
+		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		assert.Equal(t, "web.example.ts.net", claims["sub"])
+	})
+
+	t.Run("invalid grants are logged", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com"],"role":"x"}`)
+		assert.Equal(t, "audience-not-granted", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
+		assert.Contains(t, h.logs.String(), "Skipped an invalid tsiam grant")
+	})
+}
+
+func TestTokenNodeChecks(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(h *harness)
+		want   string
+	}{
+		{"whois fails", func(h *harness) { h.whoErr = errors.New("boom") }, "unknown-node"},
+		{"no node ID", func(h *harness) { h.node.NodeID = "" }, "unknown-node"},
+		{"shared node", func(h *harness) { h.node.Shared = true }, "foreign-node"},
+		{"other tailnet", func(h *harness) { h.node.Name = "web.other.ts.net" }, "foreign-node"},
+		{"expired key", func(h *harness) { h.node.KeyExpired = true }, "expired-node-key"},
+		{"key expiry passed", func(h *harness) { h.node.KeyExpiry = testNow }, "expired-node-key"},
+		{"jailed", func(h *harness) { h.node.Jailed = true }, "restricted-node"},
+		{"PeerAPI only", func(h *harness) { h.node.PeerAPIOnly = true }, "restricted-node"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			tt.change(h)
+			rec := h.token(`{"audience":"sts.amazonaws.com"}`)
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+			assert.Equal(t, tt.want, problemType(t, rec))
+		})
+	}
+}
+
+func TestTokenLifetimeCappedByKeyExpiry(t *testing.T) {
+	h := newHarness(t, nil)
+	h.node.KeyExpiry = testNow.Add(2 * time.Minute)
+	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	assert.Equal(t, testNow.Add(2*time.Minute), resp.ExpiresAt)
+}
+
+func TestFunnel(t *testing.T) {
+	h := newHarness(t, nil)
+	funnel := map[string]string{hdrFunnel: "198.51.100.7", "Content-Type": "application/json", HeaderRequest: "true"}
+
+	assert.Equal(t, http.StatusOK, h.send(http.MethodGet, oidc.JWKSPath, "", funnel).Code)
+	assert.Equal(t, http.StatusOK, h.send(http.MethodHead, oidc.DiscoveryPath, "", funnel).Code)
+	for _, req := range [][2]string{
+		{http.MethodPost, PathToken},
+		{http.MethodGet, PathToken + "?audience=sts.amazonaws.com"},
+		{http.MethodPost, oidc.JWKSPath},
+		{http.MethodGet, PathHealth},
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/.well-known/other"},
+	} {
+		assert.Equal(t, http.StatusNotFound, h.send(req[0], req[1], `{"audience":"sts.amazonaws.com"}`, funnel).Code, req)
+	}
+
+	// Connections that ConnContext didn't see are treated like Funnel
+	unknown := map[string]string{hdrUnknown: "1", "Content-Type": "application/json"}
+	assert.Equal(t, http.StatusNotFound, h.send(http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, unknown).Code)
+	assert.Equal(t, http.StatusOK, h.send(http.MethodGet, oidc.JWKSPath, "", unknown).Code)
+}
+
+func TestKnownHost(t *testing.T) {
+	h := newHarness(t, nil)
+	for host, want := range map[string]int{
+		testHost:                http.StatusOK,
+		"TSIAM.example.ts.net.": http.StatusOK,
+		"tsiam":                 http.StatusOK,
+		testHost + ":443":       http.StatusOK,
+		testHost + ":8443":      http.StatusMisdirectedRequest,
+		"evil.example.com":      http.StatusMisdirectedRequest,
+		"100.64.0.10":           http.StatusMisdirectedRequest,
+	} {
+		req := httptest.NewRequest(http.MethodGet, PathHealth, nil)
+		req.Host = host
+		req.RemoteAddr = testRemote
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, want, rec.Code, host)
+	}
+}
+
+func TestPublicEndpoints(t *testing.T) {
+	h := newHarness(t, nil)
+	es, rs := testKeys(t)
+
+	rec := h.send(http.MethodGet, oidc.JWKSPath, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "public, max-age=300", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	var set struct {
+		Keys []signing.JWK `json:"keys"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &set))
+	assert.Equal(t, []signing.JWK{es.JWK(), rs.JWK()}, set.Keys)
+
+	rec = h.send(http.MethodGet, oidc.DiscoveryPath, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+	assert.Equal(t, testIssuer, doc["issuer"])
+	assert.Equal(t, testIssuer+"/.well-known/jwks.json", doc["jwks_uri"])
+	assert.Equal(t, []any{"ES256", "RS256"}, doc["id_token_signing_alg_values_supported"])
+	assert.Contains(t, doc["claims_supported"], "tailscale")
+
+	health := h.send(http.MethodGet, PathHealth, "", nil)
+	assert.Equal(t, http.StatusOK, health.Code)
+	assert.Equal(t, "ok\n", health.Body.String())
+	assert.Equal(t, http.StatusNotFound, h.send(http.MethodGet, "/", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, h.send(http.MethodGet, "/token", "", nil).Code)
+}
+
+func TestRateLimits(t *testing.T) {
+	body := `{"audience":"sts.amazonaws.com"}`
+
+	t.Run("token requests per node", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.RateLimit = 2 })
+		for range 2 {
+			assert.Equal(t, http.StatusOK, h.token(body).Code)
+		}
+		rec := h.token(body)
+		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+		assert.Equal(t, "rate-limited", problemType(t, rec))
+	})
+
+	t.Run("a node's IPv4 and IPv6 addresses share a limit", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.RateLimit = 1 })
+		assert.Equal(t, http.StatusOK, h.token(body).Code)
+		req := httptest.NewRequest(http.MethodPost, PathToken, strings.NewReader(body))
+		req.Host = testHost
+		req.RemoteAddr = "[fd7a:115c:a1e0:ab12:4843:cd96:6240:101]:41000"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.RateLimit = 0 })
+		for range 70 {
+			require.Equal(t, http.StatusOK, h.token(body).Code)
+		}
+	})
+
+	t.Run("public endpoints", func(t *testing.T) {
+		h := newHarness(t, nil)
+		for range publicRatePerSecond {
+			h.send(http.MethodGet, oidc.JWKSPath, "", nil)
+		}
+		assert.Equal(t, http.StatusTooManyRequests, h.send(http.MethodGet, oidc.DiscoveryPath, "", nil).Code)
+	})
+
+	t.Run("rejected Funnel requests count against the public limit", func(t *testing.T) {
+		h := newHarness(t, nil)
+		funnel := map[string]string{hdrFunnel: "198.51.100.7"}
+		for range publicRatePerSecond {
+			assert.Equal(t, http.StatusNotFound, h.send(http.MethodGet, PathHealth, "", funnel).Code)
+		}
+		assert.Equal(t, http.StatusTooManyRequests, h.send(http.MethodGet, oidc.JWKSPath, "", funnel).Code)
+		// Other Funnel clients have their own limit
+		assert.Equal(t, http.StatusOK, h.send(http.MethodGet, oidc.JWKSPath, "", map[string]string{hdrFunnel: "198.51.100.8"}).Code)
+	})
+}
+
+func TestMetrics(t *testing.T) {
+	sum := func(t *testing.T, h *harness) (int64, attribute.Set) {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, h.reader.Collect(t.Context(), &rm))
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name == "tsiam.tokens.issued" {
+					data, ok := m.Data.(metricdata.Sum[int64])
+					require.True(t, ok, "tsiam.tokens.issued is a sum, not a %T", m.Data)
+					points := data.DataPoints
+					require.Len(t, points, 1)
+					return points[0].Value, points[0].Attributes
+				}
+			}
+		}
+		t.Fatal("tsiam.tokens.issued not found")
+		return 0, attribute.Set{}
+	}
+
+	h := newHarness(t, nil)
+	verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	n, attrs := sum(t, h)
+	assert.Equal(t, int64(1), n)
+	v, ok := attrs.Value("audience")
+	require.True(t, ok)
+	assert.Equal(t, audAWS, v.AsString())
+	v, ok = attrs.Value("algorithm")
+	require.True(t, ok)
+	assert.Equal(t, "ES256", v.AsString())
+	assert.False(t, attrs.HasValue("node"))
+
+	h = newHarness(t, func(c *config.Config) { c.Metrics.NodeAttribute = true })
+	verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	_, attrs = sum(t, h)
+	v, ok = attrs.Value("node")
+	require.True(t, ok)
+	assert.Equal(t, "web.example.ts.net", v.AsString())
+}
+
+func TestRecoverPanics(t *testing.T) {
+	h := newHarness(t, nil)
+	panicky := h.srv.recoverPanics(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	rec := httptest.NewRecorder()
+	panicky.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "internal-error", problemType(t, rec))
+	assert.Contains(t, h.logs.String(), "Panic while serving a request")
+
+	started := h.srv.recoverPanics(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte("partial"))
+		assert.NoError(t, err)
+		panic("boom")
+	}))
+	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		started.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	})
+}
+
+func TestServe(t *testing.T) {
+	h := newHarness(t, nil)
+	// With the real ConnContext, plain connections are tailnet connections
+	h.srv.classify = tailnet.Classify
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- h.srv.Serve(ctx, ln) }()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ln.Addr().String()+PathHealth, nil)
+	require.NoError(t, err)
+	req.Host = testHost
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve didn't return after the context was canceled")
+	}
+}
+
+func TestNewErrors(t *testing.T) {
+	es, _ := testKeys(t)
+	issuer, err := signing.NewIssuer(signing.IssuerOptions{Issuer: testIssuer, Claim: "tailscale", Keys: []*signing.Key{es}})
+	require.NoError(t, err)
+	whoIs := func(context.Context, string) (tailnet.Identity, error) { return tailnet.Identity{}, nil }
+	cfg := testConfig()
+
+	for name, opts := range map[string]Options{
+		"no config":   {Hostname: testHost, Issuer: issuer, WhoIs: whoIs},
+		"no hostname": {Config: cfg, Issuer: issuer, WhoIs: whoIs},
+		"no issuer":   {Config: cfg, Hostname: testHost, WhoIs: whoIs},
+		"no whois":    {Config: cfg, Hostname: testHost, Issuer: issuer},
+	} {
+		_, err := New(opts)
+		require.Error(t, err, name)
+	}
+}
+
+// A ResponseWriter whose client has gone away
+type brokenWriter struct {
+	header http.Header
+	status int
+}
+
+func (b *brokenWriter) Header() http.Header       { return b.header }
+func (b *brokenWriter) WriteHeader(status int)    { b.status = status }
+func (b *brokenWriter) Write([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
+
+func TestResponseErrors(t *testing.T) {
+	t.Run("internal error body matches probInternal", func(t *testing.T) {
+		body, err := json.Marshal(probInternal)
+		require.NoError(t, err)
+		assert.Equal(t, internalErrorBody, string(body)+"\n")
+	})
+
+	t.Run("failed writes are logged", func(t *testing.T) {
+		h := newHarness(t, nil)
+		w := &brokenWriter{header: http.Header{}}
+		h.srv.writeProblem(w, httptest.NewRequest(http.MethodGet, "/v1/token", nil), probMissingAudience)
+		assert.Equal(t, http.StatusBadRequest, w.status)
+		assert.Contains(t, h.logs.String(), "Failed to send the response")
+		assert.Contains(t, h.logs.String(), "connection reset by peer")
+	})
+
+	t.Run("values that can't be encoded become internal errors", func(t *testing.T) {
+		h := newHarness(t, nil)
+		rec := httptest.NewRecorder()
+		h.srv.writeJSON(rec, httptest.NewRequest(http.MethodGet, "/", nil), http.StatusOK, "application/json", map[string]any{"bad": make(chan int)})
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		assert.Equal(t, "internal-error", problemType(t, rec))
+		assert.Contains(t, h.logs.String(), "Failed to encode a response")
+	})
+
+	t.Run("malformed Content-Type", func(t *testing.T) {
+		h := newHarness(t, nil)
+		rec := h.send(http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, map[string]string{"Content-Type": "application/json; charset"})
+		assert.Equal(t, "unsupported-media-type", problemType(t, rec))
+		assert.Contains(t, rec.Body.String(), "malformed")
+	})
+}

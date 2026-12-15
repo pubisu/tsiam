@@ -1,0 +1,214 @@
+// Package publish writes the discovery document and JWKS to a gocloud.dev bucket, for a static host to serve at the issuer URL.
+package publish
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"gocloud.dev/blob"
+	_ "gocloud.dev/blob/azureblob"
+	_ "gocloud.dev/blob/fileblob"
+	_ "gocloud.dev/blob/gcsblob"
+	_ "gocloud.dev/blob/memblob"
+	_ "gocloud.dev/blob/s3blob"
+	"gocloud.dev/gcerrors"
+
+	"github.com/italypaleale/tsiam/internal/oidc"
+)
+
+// MaxRetainedKeys is how many previously published keys the JWKS keeps.
+const MaxRetainedKeys = 10
+
+// Cache lifetimes: short for the JWKS, so relying parties see new keys soon after a restart
+const (
+	jwksCacheControl      = "public, max-age=60"
+	discoveryCacheControl = "public, max-age=300"
+)
+
+// Members that only private or symmetric keys have; a published key with any of them is never republished
+var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
+
+// Publisher writes the documents to a bucket.
+type Publisher struct {
+	bucket *blob.Bucket
+	prefix string
+}
+
+// Open opens the bucket. Objects are named prefix + ".well-known/...".
+func Open(ctx context.Context, bucketURL string, prefix string) (*Publisher, error) {
+	u, err := url.Parse(bucketURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid publish bucket URL: %w", err)
+	}
+	if u.Scheme == "file" {
+		// The files are public, so the directory is readable by everyone
+		dir := u.Path
+		if runtime.GOOS == "windows" {
+			dir = strings.TrimPrefix(dir, "/")
+		}
+		if dir != "" {
+			err = os.MkdirAll(filepath.FromSlash(dir), 0o755) //nolint:gosec // Public files
+			if err != nil {
+				return nil, fmt.Errorf("failed to create the publish directory: %w", err)
+			}
+		}
+		// The sidecar metadata files would be served too
+		q := u.Query()
+		if !q.Has("metadata") {
+			q.Set("metadata", "skip")
+			u.RawQuery = q.Encode()
+		}
+	}
+	bucket, err := blob.OpenBucket(ctx, u.String())
+	if err != nil {
+		return nil, fmt.Errorf("failed to open publish bucket: %w", err)
+	}
+	return &Publisher{bucket: bucket, prefix: prefix}, nil
+}
+
+// Close closes the bucket.
+func (p *Publisher) Close() error {
+	return p.bucket.Close()
+}
+
+// DiscoveryObject returns the name of the discovery document's object.
+func (p *Publisher) DiscoveryObject() string {
+	return p.prefix + strings.TrimPrefix(oidc.DiscoveryPath, "/")
+}
+
+// JWKSObject returns the name of the JWKS object.
+func (p *Publisher) JWKSObject() string {
+	return p.prefix + strings.TrimPrefix(oidc.JWKSPath, "/")
+}
+
+// Result describes what Publish wrote.
+type Result struct {
+	// Earlier keys kept in the JWKS
+	Retained int
+	// Earlier keys left out: over MaxRetainedKeys, or without a kid, with private members, or not a JSON object
+	Dropped int
+	// The published JWKS wasn't a valid key set, so it was replaced
+	ReplacedInvalid bool
+}
+
+// Publish writes the JWKS, then the discovery document.
+// With retain, the JWKS also keeps the public keys already published that aren't in docs, up to MaxRetainedKeys, so tokens signed before a restart still verify.
+func (p *Publisher) Publish(ctx context.Context, docs oidc.Documents, retain bool) (Result, error) {
+	jwks := docs.JWKS
+	var res Result
+	if retain {
+		var err error
+		jwks, res, err = p.withPrevious(ctx, docs.JWKS)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+
+	err := p.write(ctx, p.JWKSObject(), jwks, jwksCacheControl)
+	if err != nil {
+		return Result{}, err
+	}
+	err = p.write(ctx, p.DiscoveryObject(), docs.Discovery, discoveryCacheControl)
+	if err != nil {
+		return Result{}, err
+	}
+	return res, nil
+}
+
+type keySet struct {
+	Keys []json.RawMessage `json:"keys"`
+}
+
+// Appends the previously published keys to the new JWKS
+func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, Result, error) {
+	var set keySet
+	err := json.Unmarshal(current, &set)
+	if err != nil {
+		return nil, Result{}, fmt.Errorf("invalid JWKS: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, k := range set.Keys {
+		kid, err := keyID(k)
+		if err != nil {
+			return nil, Result{}, fmt.Errorf("invalid key in the JWKS: %w", err)
+		}
+		seen[kid] = true
+	}
+
+	old, err := p.bucket.ReadAll(ctx, p.JWKSObject())
+	switch {
+	case gcerrors.Code(err) == gcerrors.NotFound:
+		return current, Result{}, nil
+	case err != nil:
+		return nil, Result{}, fmt.Errorf("failed to read the published JWKS: %w", err)
+	}
+	var previous keySet
+	err = json.Unmarshal(old, &previous)
+	if err != nil {
+		return current, Result{ReplacedInvalid: true}, nil
+	}
+
+	var res Result
+	for _, k := range previous.Keys {
+		kid, err := keyID(k)
+		switch {
+		case err != nil || kid == "" || hasPrivateMembers(k) || res.Retained == MaxRetainedKeys:
+			res.Dropped++
+			continue
+		case seen[kid]:
+			// Still current
+			continue
+		}
+		seen[kid] = true
+		set.Keys = append(set.Keys, k)
+		res.Retained++
+	}
+	merged, err := json.Marshal(set)
+	if err != nil {
+		return nil, Result{}, fmt.Errorf("failed to encode JWKS: %w", err)
+	}
+	return merged, res, nil
+}
+
+func (p *Publisher) write(ctx context.Context, key string, data []byte, cacheControl string) error {
+	err := p.bucket.WriteAll(ctx, key, data, &blob.WriterOptions{
+		ContentType:  "application/json",
+		CacheControl: cacheControl,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to write %s: %w", key, err)
+	}
+	return nil
+}
+
+func keyID(raw json.RawMessage) (string, error) {
+	var k struct {
+		Kid string `json:"kid"`
+	}
+	err := json.Unmarshal(raw, &k)
+	if err != nil {
+		return "", fmt.Errorf("key isn't a JSON object with a string kid: %w", err)
+	}
+	return k.Kid, nil
+}
+
+// A key that can't be decoded counts as private, so it's never republished
+func hasPrivateMembers(raw json.RawMessage) bool {
+	var members map[string]json.RawMessage
+	err := json.Unmarshal(raw, &members)
+	if err != nil {
+		return true
+	}
+	for _, m := range privateMembers {
+		if _, ok := members[m]; ok {
+			return true
+		}
+	}
+	return false
+}

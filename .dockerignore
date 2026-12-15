@@ -1,3 +1,5 @@
-# The image only needs the pre-built binaries
-*
-!.bin/linux-*/tsiam
+.git
+.bin
+tsiam.yaml
+tsnet
+*.key
