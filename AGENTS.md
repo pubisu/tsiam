@@ -4,6 +4,7 @@ tsiam issues JWTs to Tailscale nodes for workload identity federation. See READM
 
 ## Layout
 
+- `client/`: the Go client for the token API, and the only public package: keep its API small and stable. `tsiam token` uses it.
 - `cmd/`: cobra commands (`serve`, `jwks`, `token`, `keygen`, `version`) and startup wiring. Keep logic out of here.
 - `internal/`: one package per concern; see the table in README.md. Packages don't import `cmd`.
 

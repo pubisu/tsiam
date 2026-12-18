@@ -170,6 +170,22 @@ Web pages can't get tokens: they can only send a JSON body or a custom header af
 
 The response always has the actual expiry in `expires_at`, which can be earlier than requested.
 
+### From Go
+
+The [`client`](client) package gets tokens for Go programs on the node. `tsiam token` uses it too.
+
+```go
+import "github.com/pubisu/tsiam/client"
+
+c := &client.Client{Server: "tsiam"} // with tsnet, HTTP: srv.HTTPClient()
+tok, err := c.Token(ctx, client.Request{Audience: "sts.amazonaws.com"})
+```
+
+- `c.Fresh(audience)` returns a function that gets a new token on every call. Give it to SDKs that exchange tokens for their own credentials, such as Anthropic's `option.WithFederationTokenProvider`, or OpenAI's subject token providers: Anthropic accepts each token only once.
+- `c.Cached(audience)` keeps a token until a minute before it expires, and `client.Transport` sends it as the bearer token of every request, for APIs that check tsiam's tokens themselves.
+
+Refusals are `*client.Error`, with the problem's status, name, title, and detail.
+
 ### Token contents
 
 ```jsonc
@@ -399,6 +415,7 @@ make build        # binary in .bin/
 
 | Path | Contents |
 | --- | --- |
+| `client/` | Go client for the token API, the only public package |
 | `cmd/` | Commands (cobra): `serve`, `jwks`, `token`, `keygen`, `version` |
 | `internal/config/` | Configuration (viper) |
 | `internal/signing/` | Keys, signing methods, token issuer, JWKS |

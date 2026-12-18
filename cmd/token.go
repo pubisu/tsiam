@@ -1,16 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/pubisu/tsiam/internal/server"
+	"github.com/pubisu/tsiam/client"
 )
 
 const (
@@ -99,15 +95,18 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 	case opts.Lifetime != 0 && (opts.Lifetime < time.Minute || opts.Lifetime%time.Second != 0):
 		return errors.New("--lifetime must be whole seconds, at least 1m")
 	}
-	treq := server.TokenRequest{Audience: opts.Audience, Algorithm: opts.Algorithm, LifetimeSeconds: int64(opts.Lifetime / time.Second)}
-	endpoint, err := tokenEndpoint(opts.Server)
+	_, err := client.Endpoint(opts.Server)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: opts.Timeout, Transport: tokenTransport}
+	tokens := &client.Client{
+		Server: opts.Server,
+		HTTP:   &http.Client{Timeout: opts.Timeout, Transport: tokenTransport},
+	}
+	treq := client.Request{Audience: opts.Audience, Algorithm: opts.Algorithm, Lifetime: opts.Lifetime}
 
 	if !opts.Refresh {
-		tok, err := fetchToken(ctx, client, endpoint, treq)
+		tok, err := tokens.Token(ctx, treq)
 		if err != nil {
 			return err
 		}
@@ -119,11 +118,11 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 	}
 
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	var current *server.TokenResponse
+	var current *client.Token
 	retry := 2 * time.Second
 	for {
 		var wait time.Duration
-		tok, err := fetchToken(ctx, client, endpoint, treq)
+		tok, err := tokens.Token(ctx, treq)
 		if err == nil {
 			err = writeTokenFile(opts.Output, tok.Token)
 		}
@@ -150,93 +149,6 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 		case <-time.After(wait):
 		}
 	}
-}
-
-// Accepts a URL, or a bare MagicDNS name for https://<name>
-func tokenEndpoint(serverAddr string) (string, error) {
-	if !strings.Contains(serverAddr, "://") {
-		serverAddr = "https://" + serverAddr
-	}
-	u, err := url.Parse(serverAddr)
-	if err != nil {
-		return "", fmt.Errorf("invalid server: %w", err)
-	}
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return "", fmt.Errorf("invalid server %q: use its MagicDNS name or an https:// URL", serverAddr)
-	}
-	u.Path = strings.TrimSuffix(u.Path, "/") + server.PathToken
-	u.RawQuery = ""
-	return u.String(), nil
-}
-
-func fetchToken(ctx context.Context, client *http.Client, endpoint string, treq server.TokenRequest) (_ server.TokenResponse, err error) {
-	body, err := json.Marshal(treq)
-	if err != nil {
-		return server.TokenResponse{}, fmt.Errorf("failed to encode the token request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return server.TokenResponse{}, fmt.Errorf("failed to create the token request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return server.TokenResponse{}, fmt.Errorf("token request failed: %w", err)
-	}
-	defer func() {
-		closeErr := resp.Body.Close()
-		if closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("failed to close the token response: %w", closeErr))
-		}
-	}()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return server.TokenResponse{}, fmt.Errorf("failed to read the token response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return server.TokenResponse{}, responseError(resp, data)
-	}
-
-	var tok server.TokenResponse
-	err = json.Unmarshal(data, &tok)
-	if err != nil {
-		return server.TokenResponse{}, fmt.Errorf("tsiam sent an invalid token response: %w", err)
-	}
-	if tok.Token == "" {
-		return server.TokenResponse{}, errors.New("tsiam sent a token response without a token")
-	}
-	return tok, nil
-}
-
-// Describes an error response, with the problem details if tsiam sent them
-func responseError(resp *http.Response, data []byte) error {
-	// The media type's parameters, such as charset, aren't used
-	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil {
-		return fmt.Errorf("tsiam answered %s, with a malformed Content-Type: %w", resp.Status, err)
-	}
-	if mediaType != "application/problem+json" {
-		return fmt.Errorf("tsiam answered %s", resp.Status)
-	}
-	var p struct {
-		Title  string `json:"title"`
-		Detail string `json:"detail"`
-	}
-	err = json.Unmarshal(data, &p)
-	if err != nil {
-		return fmt.Errorf("tsiam answered %s, with error details that aren't valid JSON: %w", resp.Status, err)
-	}
-	if p.Title == "" {
-		return fmt.Errorf("tsiam answered %s", resp.Status)
-	}
-	msg := p.Title
-	if p.Detail != "" {
-		msg += ": " + p.Detail
-	}
-	return fmt.Errorf("tsiam refused the request (%d): %s", resp.StatusCode, msg)
 }
 
 // Replaces the file atomically, so readers never see a partial token

@@ -614,23 +614,3 @@ func TestTokenCommand(t *testing.T) {
 		}
 	})
 }
-
-func TestTokenEndpoint(t *testing.T) {
-	for in, want := range map[string]string{
-		"tsiam":                              "https://tsiam/v1/token",
-		"tsiam.example.ts.net":               "https://tsiam.example.ts.net/v1/token",
-		"https://tsiam.example.ts.net/":      "https://tsiam.example.ts.net/v1/token",
-		"https://tsiam.example.ts.net/?a=b":  "https://tsiam.example.ts.net/v1/token",
-		"http://127.0.0.1:8080":              "http://127.0.0.1:8080/v1/token",
-		"https://proxy.example.com/tsiam/":   "https://proxy.example.com/tsiam/v1/token",
-		"https://tsiam.example.ts.net:443/x": "https://tsiam.example.ts.net:443/x/v1/token",
-	} {
-		got, err := tokenEndpoint(in)
-		require.NoError(t, err, in)
-		assert.Equal(t, want, got, in)
-	}
-	for _, bad := range []string{"ftp://x", "https://", "://"} {
-		_, err := tokenEndpoint(bad)
-		require.Error(t, err, bad)
-	}
-}
