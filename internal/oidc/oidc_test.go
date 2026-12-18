@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/italypaleale/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/signing"
 )
 
 func TestBuild(t *testing.T) {

@@ -23,11 +23,11 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"tailscale.com/tailcfg"
 
-	"github.com/italypaleale/tsiam/internal/authz"
-	"github.com/italypaleale/tsiam/internal/config"
-	"github.com/italypaleale/tsiam/internal/oidc"
-	"github.com/italypaleale/tsiam/internal/signing"
-	"github.com/italypaleale/tsiam/internal/tailnet"
+	"github.com/pubisu/tsiam/internal/authz"
+	"github.com/pubisu/tsiam/internal/config"
+	"github.com/pubisu/tsiam/internal/oidc"
+	"github.com/pubisu/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/tailnet"
 )
 
 const (

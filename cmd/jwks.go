@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/italypaleale/tsiam/internal/oidc"
+	"github.com/pubisu/tsiam/internal/oidc"
 )
 
 func newJWKSCommand(configFile *string) *cobra.Command {

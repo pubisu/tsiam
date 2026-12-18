@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/italypaleale/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/signing"
 )
 
 // Paths of the documents, relative to the issuer URL

@@ -19,7 +19,7 @@ import (
 	_ "gocloud.dev/blob/s3blob"
 	"gocloud.dev/gcerrors"
 
-	"github.com/italypaleale/tsiam/internal/oidc"
+	"github.com/pubisu/tsiam/internal/oidc"
 )
 
 // MaxRetainedKeys is how many previously published keys the JWKS keeps.

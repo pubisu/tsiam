@@ -23,8 +23,8 @@ import (
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/secrets"
 
-	_ "github.com/italypaleale/tsiam/internal/hpkekeeper"
-	"github.com/italypaleale/tsiam/internal/signing"
+	_ "github.com/pubisu/tsiam/internal/hpkekeeper"
+	"github.com/pubisu/tsiam/internal/signing"
 )
 
 var (

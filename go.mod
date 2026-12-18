@@ -1,4 +1,4 @@
-module github.com/italypaleale/tsiam
+module github.com/pubisu/tsiam
 
 go 1.27.5
 

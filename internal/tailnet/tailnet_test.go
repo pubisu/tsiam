@@ -30,7 +30,7 @@ func TestIdentityFromWhoIs(t *testing.T) {
 	require.Error(t, err)
 
 	expiry := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	caps := tailcfg.PeerCapMap{"github.com/italypaleale/tsiam": []tailcfg.RawMessage{`{"audiences":["a"]}`}}
+	caps := tailcfg.PeerCapMap{"github.com/pubisu/tsiam": []tailcfg.RawMessage{`{"audiences":["a"]}`}}
 	id, err := identityFromWhoIs(&apitype.WhoIsResponse{
 		Node: &tailcfg.Node{
 			StableID:  "nSTABLE",

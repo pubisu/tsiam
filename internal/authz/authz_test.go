@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 
-	"github.com/italypaleale/tsiam/internal/config"
+	"github.com/pubisu/tsiam/internal/config"
 )
 
 func grants(raw ...string) tailcfg.PeerCapMap {

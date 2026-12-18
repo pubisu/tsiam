@@ -26,7 +26,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
-	"github.com/italypaleale/tsiam/internal/buildinfo"
+	"github.com/pubisu/tsiam/internal/buildinfo"
 )
 
 // Options configures Setup.

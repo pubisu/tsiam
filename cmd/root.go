@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/italypaleale/tsiam/internal/buildinfo"
-	"github.com/italypaleale/tsiam/internal/config"
-	"github.com/italypaleale/tsiam/internal/hpkekeeper"
+	"github.com/pubisu/tsiam/internal/buildinfo"
+	"github.com/pubisu/tsiam/internal/config"
+	"github.com/pubisu/tsiam/internal/hpkekeeper"
 )
 
 func newRootCommand() *cobra.Command {

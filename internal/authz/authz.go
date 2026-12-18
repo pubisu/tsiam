@@ -1,6 +1,6 @@
 // Package authz decides which audiences a node may request, from its tsiam grants in the Tailscale ACL policy.
 //
-// A grant is a JSON object under the app capability github.com/italypaleale/tsiam:
+// A grant is a JSON object under the app capability github.com/pubisu/tsiam:
 //
 //	{"audiences": ["sts.amazonaws.com"], "subject": "worker-fleet"}
 package authz
@@ -16,9 +16,9 @@ import (
 
 	"tailscale.com/tailcfg"
 
-	"github.com/italypaleale/tsiam/internal/buildinfo"
-	"github.com/italypaleale/tsiam/internal/config"
-	"github.com/italypaleale/tsiam/internal/validate"
+	"github.com/pubisu/tsiam/internal/buildinfo"
+	"github.com/pubisu/tsiam/internal/config"
+	"github.com/pubisu/tsiam/internal/validate"
 )
 
 // Capability is the name of tsiam grants in the Tailscale ACL policy.

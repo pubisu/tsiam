@@ -7,7 +7,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags "-s -w -X github.com/italypaleale/tsiam/internal/buildinfo.Version=${VERSION} -X github.com/italypaleale/tsiam/internal/buildinfo.Commit=${COMMIT} -X github.com/italypaleale/tsiam/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+      -ldflags "-s -w -X github.com/pubisu/tsiam/internal/buildinfo.Version=${VERSION} -X github.com/pubisu/tsiam/internal/buildinfo.Commit=${COMMIT} -X github.com/pubisu/tsiam/internal/buildinfo.BuildDate=${BUILD_DATE}" \
       -o /out/tsiam ./cmd
 
 FROM gcr.io/distroless/static-debian12:nonroot

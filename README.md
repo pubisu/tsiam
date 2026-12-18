@@ -65,7 +65,7 @@ tsiam gives every node in a [Tailscale](https://tailscale.com) tailnet an identi
          "dst": ["tag:tsiam"],
          "ip": ["tcp:443"],
          "app": {
-           "github.com/italypaleale/tsiam": [{ "audiences": ["sts.amazonaws.com"] }]
+           "github.com/pubisu/tsiam": [{ "audiences": ["sts.amazonaws.com"] }]
          }
        }
      ]
@@ -107,14 +107,14 @@ The configuration is read with [viper](https://github.com/spf13/viper) from thre
 A node gets a token only if both are true:
 
 1. The audience is in `issuer.audiences`.
-2. One of the node's grants for the `github.com/italypaleale/tsiam` app capability lists the audience. With `issuer.require_grant: false`, nodes without any such grant can request every audience in `issuer.audiences`.
+2. One of the node's grants for the `github.com/pubisu/tsiam` app capability lists the audience. With `issuer.require_grant: false`, nodes without any such grant can request every audience in `issuer.audiences`.
 
 A grant is an object with `audiences` and, optionally, `subject`. Grants with other fields are skipped and logged.
 
 With `issuer.subject: grant`, the `sub` claim is the `subject` of the grants that allow the audience. That way, a group of nodes can share one identity at the relying party. If those grants set different subjects, the request is refused. Without a subject, `sub` is the node ID.
 
 ```json
-"github.com/italypaleale/tsiam": [{ "audiences": ["sts.amazonaws.com"], "subject": "ci-runners" }]
+"github.com/pubisu/tsiam": [{ "audiences": ["sts.amazonaws.com"], "subject": "ci-runners" }]
 ```
 
 Subjects are limited to 127 bytes, the most Google Cloud accepts for `google.subject`.

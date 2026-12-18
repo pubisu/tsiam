@@ -1,9 +1,9 @@
 VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 LDFLAGS := -s -w \
-	-X github.com/italypaleale/tsiam/internal/buildinfo.Version=$(VERSION) \
-	-X github.com/italypaleale/tsiam/internal/buildinfo.Commit=$(COMMIT) \
-	-X github.com/italypaleale/tsiam/internal/buildinfo.BuildDate=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+	-X github.com/pubisu/tsiam/internal/buildinfo.Version=$(VERSION) \
+	-X github.com/pubisu/tsiam/internal/buildinfo.Commit=$(COMMIT) \
+	-X github.com/pubisu/tsiam/internal/buildinfo.BuildDate=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 .PHONY: build test test-race vet lint vulncheck docker
 

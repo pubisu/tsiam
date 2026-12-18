@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
-	"github.com/italypaleale/tsiam/internal/buildinfo"
-	"github.com/italypaleale/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/buildinfo"
+	"github.com/pubisu/tsiam/internal/signing"
 )
 
 // EnvPrefix is the prefix of environment variables: tailscale.auth_key is TSIAM_TAILSCALE_AUTH_KEY.

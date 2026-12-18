@@ -8,10 +8,10 @@ const (
 	AppName = "tsiam"
 
 	// Capability is the app capability name of tsiam grants in the Tailscale ACL policy: the module path.
-	Capability = "github.com/italypaleale/tsiam"
+	Capability = "github.com/pubisu/tsiam"
 )
 
-// Set at build time with -ldflags "-X github.com/italypaleale/tsiam/internal/buildinfo.Version=...".
+// Set at build time with -ldflags "-X github.com/pubisu/tsiam/internal/buildinfo.Version=...".
 var (
 	Version   = "dev"
 	Commit    = ""

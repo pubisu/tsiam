@@ -27,12 +27,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 
-	"github.com/italypaleale/tsiam/internal/buildinfo"
-	"github.com/italypaleale/tsiam/internal/config"
-	"github.com/italypaleale/tsiam/internal/hpkekeeper"
-	"github.com/italypaleale/tsiam/internal/server"
-	"github.com/italypaleale/tsiam/internal/signing"
-	"github.com/italypaleale/tsiam/internal/tailnet"
+	"github.com/pubisu/tsiam/internal/buildinfo"
+	"github.com/pubisu/tsiam/internal/config"
+	"github.com/pubisu/tsiam/internal/hpkekeeper"
+	"github.com/pubisu/tsiam/internal/server"
+	"github.com/pubisu/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/tailnet"
 )
 
 const fakeName = "tsiam.example.ts.net"

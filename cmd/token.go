@@ -19,7 +19,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/italypaleale/tsiam/internal/server"
+	"github.com/pubisu/tsiam/internal/server"
 )
 
 const (

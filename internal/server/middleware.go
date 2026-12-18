@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"tailscale.com/net/tsaddr"
 
-	"github.com/italypaleale/tsiam/internal/oidc"
+	"github.com/pubisu/tsiam/internal/oidc"
 )
 
 type middleware func(http.Handler) http.Handler

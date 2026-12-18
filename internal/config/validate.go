@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/italypaleale/tsiam/internal/signing"
-	"github.com/italypaleale/tsiam/internal/validate"
+	"github.com/pubisu/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/validate"
 )
 
 // MaxAudienceLength is the longest audience tsiam accepts; Microsoft Entra ID allows up to 600 characters.

@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/italypaleale/tsiam/internal/hpkekeeper"
-	"github.com/italypaleale/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/hpkekeeper"
+	"github.com/pubisu/tsiam/internal/signing"
 )
 
 // Puts a new HPKE key in an environment variable and returns its keeper URL

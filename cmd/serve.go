@@ -15,15 +15,15 @@ import (
 
 	"github.com/mattn/go-isatty"
 
-	"github.com/italypaleale/tsiam/internal/buildinfo"
-	"github.com/italypaleale/tsiam/internal/config"
-	"github.com/italypaleale/tsiam/internal/keystore"
-	"github.com/italypaleale/tsiam/internal/oidc"
-	"github.com/italypaleale/tsiam/internal/publish"
-	"github.com/italypaleale/tsiam/internal/server"
-	"github.com/italypaleale/tsiam/internal/signing"
-	"github.com/italypaleale/tsiam/internal/tailnet"
-	"github.com/italypaleale/tsiam/internal/telemetry"
+	"github.com/pubisu/tsiam/internal/buildinfo"
+	"github.com/pubisu/tsiam/internal/config"
+	"github.com/pubisu/tsiam/internal/keystore"
+	"github.com/pubisu/tsiam/internal/oidc"
+	"github.com/pubisu/tsiam/internal/publish"
+	"github.com/pubisu/tsiam/internal/server"
+	"github.com/pubisu/tsiam/internal/signing"
+	"github.com/pubisu/tsiam/internal/tailnet"
+	"github.com/pubisu/tsiam/internal/telemetry"
 )
 
 const (
