@@ -536,7 +536,6 @@ func TestTokenCommand(t *testing.T) {
 		_, _, err = run(t, t.Context(), "token", "--server", srv.URL, "--audience", "a", "--claim", "nothing")
 		require.ErrorContains(t, err, "isn't name=value")
 	})
-
 	t.Run("file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "aws.jwt")
 		_, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "sts.amazonaws.com", "-o", p)

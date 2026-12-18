@@ -119,7 +119,6 @@ func TestAuthorize(t *testing.T) {
 		d = Authorize(grants(`["a"]`), "a", false)
 		assert.False(t, d.Allowed, "a node with only invalid grants still has grants")
 	})
-
 	t.Run("claims from matching grants only, deduplicated and sorted", func(t *testing.T) {
 		d := Authorize(grants(
 			`{"audiences":["a"],"claims":["run","agent"]}`,
@@ -130,14 +129,12 @@ func TestAuthorize(t *testing.T) {
 		assert.Equal(t, []string{"agent", "person", "run"}, d.Claims)
 		assert.Len(t, d.SubjectClaims, 1, "neither grant has subject claims")
 	})
-
 	t.Run("no claims without grants", func(t *testing.T) {
 		d := Authorize(nil, "a", false)
 		assert.True(t, d.Allowed)
 		assert.Empty(t, d.Claims)
 		assert.Empty(t, d.SubjectClaims)
 	})
-
 	t.Run("distinct subject claims", func(t *testing.T) {
 		d := Authorize(grants(
 			`{"audiences":["a"],"claims":["agent","run"],"subject_claims":["agent"]}`,
