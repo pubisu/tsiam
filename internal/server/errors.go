@@ -40,6 +40,8 @@ var (
 	probAudienceUnknown   = newProblem(http.StatusForbidden, "audience-not-configured", "The audience isn't in issuer.audiences")
 	probAudienceNotGrant  = newProblem(http.StatusForbidden, "audience-not-granted", "The node's ACL grants don't allow the audience")
 	probAmbiguousSubject  = newProblem(http.StatusForbidden, "ambiguous-subject", "The ACL grants that allow the audience set different subjects")
+	probInvalidClaims     = newProblem(http.StatusBadRequest, "invalid-claims", "The request sets too many claims, or a claim's name or value isn't allowed")
+	probClaimNotGranted   = newProblem(http.StatusForbidden, "claim-not-granted", "The node's ACL grants don't allow a claim the request sets")
 	probRateLimited       = newProblem(http.StatusTooManyRequests, "rate-limited", "Too many requests; try again later")
 	probTrailingJSONValue = probInvalidRequest.withDetail("The body has data after the JSON object")
 )

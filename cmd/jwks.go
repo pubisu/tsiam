@@ -37,7 +37,7 @@ Upload it where a relying party accepts a key set instead of fetching it from th
 			if err != nil {
 				return err
 			}
-			docs, err := oidc.Build(cfg.Issuer.URL, cfg.Issuer.Claim, keys)
+			docs, err := oidc.Build(cfg.Issuer.URL, []string{cfg.Issuer.Claim, cfg.Issuer.CallerClaim}, keys)
 			if err != nil {
 				return err
 			}

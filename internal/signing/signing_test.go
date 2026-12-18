@@ -197,7 +197,7 @@ func TestIssueEveryAlgorithm(t *testing.T) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	for alg, k := range testKeys(t) {
 		t.Run(alg, func(t *testing.T) {
-			iss, err := NewIssuer(IssuerOptions{Issuer: "https://tsiam.example.ts.net", Claim: "tailscale", Keys: []*Key{k}, Now: func() time.Time { return now }})
+			iss, err := NewIssuer(IssuerOptions{Issuer: "https://tsiam.example.ts.net", Claim: "tailscale", CallerClaim: "caller", Keys: []*Key{k}, Now: func() time.Time { return now }})
 			require.NoError(t, err)
 
 			tok, err := iss.Issue(Request{
@@ -231,7 +231,7 @@ func TestIssueEveryAlgorithm(t *testing.T) {
 
 func TestIssueAlgorithmSelection(t *testing.T) {
 	keys := testKeys(t)
-	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", Keys: []*Key{keys["RS256"], keys["ES256"]}})
+	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{keys["RS256"], keys["ES256"]}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"RS256", "ES256"}, iss.Algorithms())
 	assert.Len(t, iss.Keys(), 2)
@@ -252,7 +252,7 @@ func TestIssueAlgorithmSelection(t *testing.T) {
 }
 
 func TestIssueUniqueIDs(t *testing.T) {
-	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", Keys: []*Key{testKeys(t)["ES256"]}})
+	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{testKeys(t)["ES256"]}})
 	require.NoError(t, err)
 	seen := map[string]bool{}
 	for range 50 {
@@ -263,8 +263,27 @@ func TestIssueUniqueIDs(t *testing.T) {
 	}
 }
 
+func TestIssueCallerClaim(t *testing.T) {
+	k := testKeys(t)["ES256"]
+	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{k}})
+	require.NoError(t, err)
+	assert.Equal(t, "caller", iss.CallerClaim())
+	parse := func(req Request) jwt.MapClaims {
+		tok, err := iss.Issue(req)
+		require.NoError(t, err)
+		claims := jwt.MapClaims{}
+		_, err = jwt.ParseWithClaims(tok.Raw, claims, func(*jwt.Token) (any, error) { return k.Public(), nil })
+		require.NoError(t, err)
+		return claims
+	}
+	claims := parse(Request{Subject: "s", Audience: "a", Lifetime: time.Minute, Caller: map[string]string{"agent": "x"}})
+	assert.Equal(t, map[string]any{"agent": "x"}, claims["caller"])
+	claims = parse(Request{Subject: "s", Audience: "a", Lifetime: time.Minute})
+	assert.NotContains(t, claims, "caller")
+}
+
 func TestIssueErrors(t *testing.T) {
-	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", Keys: []*Key{testKeys(t)["ES256"]}})
+	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{testKeys(t)["ES256"]}})
 	require.NoError(t, err)
 	for name, req := range map[string]Request{
 		"no subject":  {Audience: "a", Lifetime: time.Minute},
@@ -279,10 +298,12 @@ func TestIssueErrors(t *testing.T) {
 func TestNewIssuerErrors(t *testing.T) {
 	k := testKeys(t)["ES256"]
 	for name, opts := range map[string]IssuerOptions{
-		"no issuer":      {Claim: "c", Keys: []*Key{k}},
-		"no claim":       {Issuer: "https://x", Keys: []*Key{k}},
-		"no keys":        {Issuer: "https://x", Claim: "c"},
-		"duplicate algs": {Issuer: "https://x", Claim: "c", Keys: []*Key{k, k}},
+		"no issuer":       {Claim: "c", CallerClaim: "caller", Keys: []*Key{k}},
+		"no claim":        {Issuer: "https://x", Keys: []*Key{k}},
+		"no keys":         {Issuer: "https://x", Claim: "c", CallerClaim: "caller"},
+		"no caller claim": {Issuer: "https://x", Claim: "c", Keys: []*Key{k}},
+		"same claims":     {Issuer: "https://x", Claim: "c", CallerClaim: "c", Keys: []*Key{k}},
+		"duplicate algs":  {Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{k, k}},
 	} {
 		_, err := NewIssuer(opts)
 		assert.Error(t, err, name)

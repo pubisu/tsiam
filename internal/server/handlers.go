@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -36,6 +38,8 @@ type TokenRequest struct {
 	Algorithm string `json:"algorithm,omitempty"`
 	// Requested lifetime; issuer.ttl if 0. Longer requests get issuer.ttl.
 	LifetimeSeconds int64 `json:"lifetime_seconds,omitempty"`
+	// Claims for the caller claim, which the node's grants must allow; POST only
+	Claims map[string]string `json:"claims,omitempty"`
 }
 
 // Query parameters of a GET token request
@@ -49,6 +53,8 @@ type TokenResponse struct {
 	Subject   string    `json:"subject"`
 	IssuedAt  time.Time `json:"issued_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Claims in the caller claim, as the request set them
+	Claims map[string]string `json:"claims,omitempty"`
 }
 
 // Value of the identity claim
@@ -136,10 +142,27 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probAudienceNotGrant)
 		return
 	}
+	for _, name := range slices.Sorted(maps.Keys(req.Claims)) {
+		if !slices.Contains(decision.Claims, name) {
+			log.WarnContext(ctx, "Node's ACL grants don't allow a claim", slog.String("claim", name))
+			s.writeProblem(w, r, probClaimNotGranted.withDetail("The grants don't allow the claim "+strconv.Quote(name)))
+			return
+		}
+	}
 	subject, err := authz.Subject(s.cfg.Issuer.Subject, id.NodeID, id.Name, decision.Subjects)
 	if err != nil {
 		log.WarnContext(ctx, "ACL grants for the audience set different subjects", slog.Any("subjects", decision.Subjects))
 		s.writeProblem(w, r, probAmbiguousSubject)
+		return
+	}
+	subject, err = authz.WithClaims(subject, decision.SubjectClaims, req.Claims)
+	switch {
+	case errors.Is(err, authz.ErrSubjectConflict):
+		log.WarnContext(ctx, "ACL grants for the audience set different subject claims", slog.Any("subjectClaims", decision.SubjectClaims))
+		s.writeProblem(w, r, probAmbiguousSubject)
+		return
+	case err != nil:
+		s.writeProblem(w, r, probInvalidClaims.withDetail(err.Error()))
 		return
 	}
 
@@ -158,6 +181,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		Audience:  req.Audience,
 		Lifetime:  lifetime,
 		Identity:  s.identityClaim(id),
+		Caller:    req.Claims,
 	})
 	switch {
 	case errors.Is(err, signing.ErrUnknownAlgorithm):
@@ -169,7 +193,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		return
 	}
 
-	log.InfoContext(ctx, "Issued a token", slog.String("jti", tok.ID), slog.String("subject", subject), slog.String("algorithm", tok.Algorithm), slog.Time("expires", tok.ExpiresAt))
+	log.InfoContext(ctx, "Issued a token", slog.String("jti", tok.ID), slog.String("subject", subject), slog.String("algorithm", tok.Algorithm), slog.Time("expires", tok.ExpiresAt), slog.Any("claims", req.Claims))
 	attrs := []attribute.KeyValue{attribute.String("audience", req.Audience), attribute.String("algorithm", tok.Algorithm)}
 	if s.cfg.Metrics.NodeAttribute {
 		attrs = append(attrs, attribute.String("node", id.Name))
@@ -183,6 +207,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		Subject:   subject,
 		IssuedAt:  tok.IssuedAt,
 		ExpiresAt: tok.ExpiresAt,
+		Claims:    req.Claims,
 	})
 }
 
@@ -245,6 +270,25 @@ func checkTokenRequest(req TokenRequest) *problem {
 		return &probUnknownAlgorithm
 	case req.LifetimeSeconds != 0 && req.LifetimeSeconds < MinLifetimeSeconds:
 		return &probInvalidLifetime
+	case len(req.Claims) > authz.MaxClaims:
+		p := probInvalidClaims.withDetail(fmt.Sprintf("A request can set at most %d claims", authz.MaxClaims))
+		return &p
+	}
+	for _, name := range slices.Sorted(maps.Keys(req.Claims)) {
+		value := req.Claims[name]
+		var detail string
+		switch {
+		case !authz.ValidClaimName(name):
+			detail = fmt.Sprintf("The claim name %q isn't 1 to %d letters, digits, '_', '-', or '.'", name, authz.MaxClaimNameLength)
+		case value == "" || len(value) > authz.MaxClaimValueLength:
+			detail = fmt.Sprintf("The claim %q needs a value of 1 to %d bytes", name, authz.MaxClaimValueLength)
+		case validate.HasControlChars(value):
+			detail = fmt.Sprintf("The claim %q has control characters", name)
+		default:
+			continue
+		}
+		p := probInvalidClaims.withDetail(detail)
+		return &p
 	}
 	return nil
 }

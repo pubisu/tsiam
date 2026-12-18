@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -39,6 +40,9 @@ type Request struct {
 	// Lifetime in whole seconds, at least 1m; the server's issuer.ttl when
 	// 0, and never longer
 	Lifetime time.Duration `json:"-"`
+	// Claims for the token's caller claim, which the node's grants must
+	// allow; the grants' subject claims among them are added to sub too
+	Claims map[string]string `json:"claims,omitempty"`
 }
 
 // Token is a token the server issued.
@@ -49,6 +53,8 @@ type Token struct {
 	Subject   string    `json:"subject"`
 	IssuedAt  time.Time `json:"issued_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Claims in the token's caller claim
+	Claims map[string]string `json:"claims,omitempty"`
 }
 
 // Error is a refusal the server explained with RFC 9457 problem details.
@@ -191,13 +197,14 @@ func responseError(resp *http.Response, data []byte) error {
 	}
 }
 
-// Fresh returns a function that asks the server for a new token for the
-// audience on every call. Relying parties that exchange tokens for their
-// own credentials call it once per exchange: Anthropic accepts each token
-// only once, by its jti.
-func (c *Client) Fresh(audience string) func(context.Context) (string, error) {
+// Fresh returns a function that asks the server for a new token, as req
+// asks, on every call. Relying parties that exchange tokens for their own
+// credentials call it once per exchange: Anthropic accepts each token only
+// once, by its jti.
+func (c *Client) Fresh(req Request) func(context.Context) (string, error) {
+	req.Claims = maps.Clone(req.Claims)
 	return func(ctx context.Context) (string, error) {
-		tok, err := c.Token(ctx, Request{Audience: audience})
+		tok, err := c.Token(ctx, req)
 		if err != nil {
 			return "", err
 		}
@@ -205,19 +212,28 @@ func (c *Client) Fresh(audience string) func(context.Context) (string, error) {
 	}
 }
 
-// Cached is a token for an audience, kept until a minute before it
-// expires, for relying parties that check tsiam's tokens themselves.
+// TokenSource gives a Transport its tokens. Cached is one.
+type TokenSource interface {
+	// Token returns a token for a request made with ctx.
+	Token(ctx context.Context) (string, error)
+	// Forget drops a token the relying party refused.
+	Forget(token string)
+}
+
+// Cached is a token, kept until a minute before it expires, for relying
+// parties that check tsiam's tokens themselves.
 type Cached struct {
-	client   *Client
-	audience string
+	client *Client
+	req    Request
 
 	mu  sync.Mutex
 	tok Token
 }
 
-// Cached returns a token for the audience that's kept while it lasts.
-func (c *Client) Cached(audience string) *Cached {
-	return &Cached{client: c, audience: audience}
+// Cached returns a token, as req asks, that's kept while it lasts.
+func (c *Client) Cached(req Request) *Cached {
+	req.Claims = maps.Clone(req.Claims)
+	return &Cached{client: c, req: req}
 }
 
 // Token returns the token kept, or asks the server for a new one.
@@ -230,7 +246,7 @@ func (s *Cached) Token(ctx context.Context) (string, error) {
 			return s.tok.Token, nil
 		}
 	}
-	tok, err := s.client.Token(ctx, Request{Audience: s.audience})
+	tok, err := s.client.Token(ctx, s.req)
 	if err != nil {
 		return "", err
 	}
@@ -248,13 +264,14 @@ func (s *Cached) Forget(token string) {
 	}
 }
 
-// Transport sends every request with a kept token as its bearer token, in
-// place of the request's own Authorization and X-Api-Key headers. A 401
-// response drops the token, so the next request gets a new one.
+// Transport sends every request with a token from its source as its bearer
+// token, in place of the request's own Authorization and X-Api-Key
+// headers. A 401 response drops the token, so the next request gets a new
+// one.
 type Transport struct {
 	// Base sends the requests; http.DefaultTransport when nil
 	Base  http.RoundTripper
-	Token *Cached
+	Token TokenSource
 }
 
 // RoundTrip implements http.RoundTripper.

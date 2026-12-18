@@ -73,6 +73,10 @@ issuer:
   # Name of the claim with the node's identity.
   claim: tailscale
 
+  # Name of the claim with the claims a caller sets in its request, as its grants allow.
+  # tsiam doesn't check them: they're the caller's word, signed. Left out when there are none.
+  caller_claim: caller
+
   # Add the node's tsiam grants to the identity claim, as "grants".
   include_grants: false
 

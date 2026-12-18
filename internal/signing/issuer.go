@@ -15,10 +15,11 @@ var ErrUnknownAlgorithm = errors.New("no signing key for the algorithm")
 
 // Issuer signs tokens with one key per algorithm.
 type Issuer struct {
-	issuer string
-	claim  string
-	keys   []*Key
-	now    func() time.Time
+	issuer      string
+	claim       string
+	callerClaim string
+	keys        []*Key
+	now         func() time.Time
 }
 
 // IssuerOptions configures NewIssuer.
@@ -27,6 +28,8 @@ type IssuerOptions struct {
 	Issuer string
 	// Name of the claim that holds Request.Identity
 	Claim string
+	// Name of the claim that holds Request.Caller
+	CallerClaim string
 	// Signing keys, one per algorithm; the first is the default
 	Keys []*Key
 	// Clock; time.Now if nil
@@ -40,6 +43,10 @@ func NewIssuer(opts IssuerOptions) (*Issuer, error) {
 		return nil, errors.New("issuer needs an iss value")
 	case opts.Claim == "":
 		return nil, errors.New("issuer needs an identity claim name")
+	case opts.CallerClaim == "":
+		return nil, errors.New("issuer needs a caller claim name")
+	case opts.CallerClaim == opts.Claim:
+		return nil, errors.New("the caller claim can't be the identity claim")
 	case len(opts.Keys) == 0:
 		return nil, errors.New("issuer needs at least one key")
 	}
@@ -54,7 +61,7 @@ func NewIssuer(opts IssuerOptions) (*Issuer, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Issuer{issuer: opts.Issuer, claim: opts.Claim, keys: opts.Keys, now: now}, nil
+	return &Issuer{issuer: opts.Issuer, claim: opts.Claim, callerClaim: opts.CallerClaim, keys: opts.Keys, now: now}, nil
 }
 
 // URL returns the issuer URL, the value of the iss claim.
@@ -62,6 +69,9 @@ func (i *Issuer) URL() string { return i.issuer }
 
 // Claim returns the name of the identity claim.
 func (i *Issuer) Claim() string { return i.claim }
+
+// CallerClaim returns the name of the claim with the caller's own claims.
+func (i *Issuer) CallerClaim() string { return i.callerClaim }
 
 // Keys returns the signing keys; the first is the default.
 func (i *Issuer) Keys() []*Key { return i.keys }
@@ -84,6 +94,8 @@ type Request struct {
 	Lifetime  time.Duration
 	// Value of the identity claim, encoded as JSON
 	Identity any
+	// Claims the caller set, for the caller claim; left out when empty
+	Caller map[string]string
 }
 
 // Token is an issued token.
@@ -138,7 +150,7 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 	}
 
 	// aud is a single string: every relying party accepts that form
-	jt := jwt.NewWithClaims(key.alg.method, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"iss":   i.issuer,
 		"sub":   req.Subject,
 		"aud":   req.Audience,
@@ -147,7 +159,11 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 		"exp":   t.ExpiresAt.Unix(),
 		"jti":   t.ID,
 		i.claim: req.Identity,
-	})
+	}
+	if len(req.Caller) > 0 {
+		claims[i.callerClaim] = req.Caller
+	}
+	jt := jwt.NewWithClaims(key.alg.method, claims)
 	jt.Header["kid"] = key.ID()
 
 	raw, err := jt.SignedString(key.priv)

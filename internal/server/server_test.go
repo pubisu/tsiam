@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -108,6 +109,7 @@ func testConfig() *config.Config {
 			RequireGrant: true,
 			Subject:      config.SubjectNodeID,
 			Claim:        config.DefaultClaim,
+			CallerClaim:  config.DefaultCallerClaim,
 			RateLimit:    60,
 		},
 		Signing: config.Signing{Algorithms: []string{"ES256", "RS256"}, RSABits: 2048, Bucket: "mem://"},
@@ -136,10 +138,11 @@ func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
 
 	es, rs := testKeys(t)
 	issuer, err := signing.NewIssuer(signing.IssuerOptions{
-		Issuer: cfg.Issuer.URL,
-		Claim:  cfg.Issuer.Claim,
-		Keys:   []*signing.Key{es, rs},
-		Now:    func() time.Time { return testNow },
+		Issuer:      cfg.Issuer.URL,
+		Claim:       cfg.Issuer.Claim,
+		CallerClaim: cfg.Issuer.CallerClaim,
+		Keys:        []*signing.Key{es, rs},
+		Now:         func() time.Time { return testNow },
 	})
 	require.NoError(t, err)
 
@@ -465,6 +468,82 @@ func TestTokenAuthorization(t *testing.T) {
 	})
 }
 
+func TestTokenClaims(t *testing.T) {
+	const grant = `{"audiences":["sts.amazonaws.com"],"subject":"agentd","claims":["agent","run"],"subject_claims":["agent"]}`
+	harness := func(t *testing.T) *harness {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
+		h.node.CapMap = grants(grant)
+		return h
+	}
+	t.Run("in the caller claim, and the subject", func(t *testing.T) {
+		h := harness(t)
+		resp, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com","claims":{"agent":"researcher","run":"42"}}`))
+		assert.Equal(t, "agentd:agent:researcher", claims["sub"])
+		assert.Equal(t, "agentd:agent:researcher", resp.Subject)
+		assert.Equal(t, map[string]any{"agent": "researcher", "run": "42"}, claims[config.DefaultCallerClaim])
+		assert.Equal(t, map[string]string{"agent": "researcher", "run": "42"}, resp.Claims)
+		assert.NotNil(t, claims[config.DefaultClaim], "the identity claim stays")
+		assert.Contains(t, h.logs.String(), "researcher")
+	})
+	t.Run("none", func(t *testing.T) {
+		resp, claims := verify(t, harness(t).token(`{"audience":"sts.amazonaws.com"}`))
+		assert.Equal(t, "agentd", claims["sub"])
+		assert.NotContains(t, claims, config.DefaultCallerClaim)
+		assert.Empty(t, resp.Claims)
+	})
+	t.Run("named by config", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.CallerClaim = "workload" })
+		h.node.CapMap = grants(grant)
+		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com","claims":{"run":"42"}}`))
+		assert.Equal(t, map[string]any{"run": "42"}, claims["workload"])
+	})
+	t.Run("not granted", func(t *testing.T) {
+		h := harness(t)
+		rec := h.token(`{"audience":"sts.amazonaws.com","claims":{"agent":"a","person":"p"}}`)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Equal(t, "claim-not-granted", problemType(t, rec))
+		assert.Contains(t, rec.Body.String(), `\"person\"`)
+		h = newHarness(t, func(c *config.Config) { c.Issuer.RequireGrant = false })
+		h.node.CapMap = nil
+		assert.Equal(t, "claim-not-granted", problemType(t, h.token(`{"audience":"https://api.example.com","claims":{"agent":"a"}}`)))
+	})
+	t.Run("invalid", func(t *testing.T) {
+		h := harness(t)
+		many := map[string]string{}
+		for i := range authz.MaxClaims + 1 {
+			many["c"+strconv.Itoa(i)] = "v"
+		}
+		tooMany, err := json.Marshal(TokenRequest{Audience: "sts.amazonaws.com", Claims: many})
+		require.NoError(t, err)
+		for name, body := range map[string]string{
+			"too many":         string(tooMany),
+			"name":             `{"audience":"sts.amazonaws.com","claims":{"a b":"x"}}`,
+			"empty value":      `{"audience":"sts.amazonaws.com","claims":{"agent":""}}`,
+			"long value":       `{"audience":"sts.amazonaws.com","claims":{"agent":"` + strings.Repeat("v", authz.MaxClaimValueLength+1) + `"}}`,
+			"control chars":    `{"audience":"sts.amazonaws.com","claims":{"agent":"a\u0000b"}}`,
+			"not a string":     `{"audience":"sts.amazonaws.com","claims":{"agent":1}}`,
+			"colon in subject": `{"audience":"sts.amazonaws.com","claims":{"agent":"a:b"}}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				rec := h.token(body)
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Contains(t, []string{"invalid-claims", "invalid-request"}, problemType(t, rec))
+			})
+		}
+		rec := h.token(`{"audience":"sts.amazonaws.com","claims":{"run":"a:b"}}`)
+		verify(t, rec)
+	})
+	t.Run("conflicting subject claims", func(t *testing.T) {
+		h := harness(t)
+		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"],"subject":"agentd","claims":["agent"]}`)
+		assert.Equal(t, "ambiguous-subject", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
+	})
+	t.Run("not in GET requests", func(t *testing.T) {
+		rec := harness(t).getToken("audience=sts.amazonaws.com&claims=x")
+		assert.Equal(t, "invalid-request", problemType(t, rec))
+	})
+}
+
 func TestTokenNodeChecks(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -714,7 +793,7 @@ func TestServe(t *testing.T) {
 
 func TestNewErrors(t *testing.T) {
 	es, _ := testKeys(t)
-	issuer, err := signing.NewIssuer(signing.IssuerOptions{Issuer: testIssuer, Claim: "tailscale", Keys: []*signing.Key{es}})
+	issuer, err := signing.NewIssuer(signing.IssuerOptions{Issuer: testIssuer, Claim: "tailscale", CallerClaim: "caller", Keys: []*signing.Key{es}})
 	require.NoError(t, err)
 	whoIs := func(context.Context, string) (tailnet.Identity, error) { return tailnet.Identity{}, nil }
 	cfg := testConfig()

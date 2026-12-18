@@ -30,8 +30,9 @@ type discovery struct {
 	ClaimsSupported []string `json:"claims_supported"`
 }
 
-// Build encodes the documents for the issuer URL, the identity claim name, and the issuer's keys.
-func Build(issuerURL string, claim string, keys []*signing.Key) (Documents, error) {
+// Build encodes the documents for the issuer URL, the names of the claims tsiam adds (the identity and caller claims),
+// and the issuer's keys.
+func Build(issuerURL string, claims []string, keys []*signing.Key) (Documents, error) {
 	algs := make([]string, len(keys))
 	for i, k := range keys {
 		algs[i] = k.Algorithm()
@@ -43,7 +44,7 @@ func Build(issuerURL string, claim string, keys []*signing.Key) (Documents, erro
 		ResponseTypes:   []string{"id_token"},
 		SubjectTypes:    []string{"public"},
 		SigningAlgs:     algs,
-		ClaimsSupported: []string{"aud", "exp", "iat", "iss", "jti", "nbf", "sub", claim},
+		ClaimsSupported: append([]string{"aud", "exp", "iat", "iss", "jti", "nbf", "sub"}, claims...),
 	})
 	if err != nil {
 		return Documents{}, fmt.Errorf("failed to encode discovery document: %w", err)

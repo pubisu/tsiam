@@ -43,6 +43,37 @@ func TestParseGrant(t *testing.T) {
 	}
 }
 
+func TestParseGrantClaims(t *testing.T) {
+	g, err := ParseGrant(`{"audiences":["a"],"subject":"agentd","claims":["agent","run","x.y-z_1"],"subject_claims":["agent"]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"agent", "run", "x.y-z_1"}, g.Claims)
+	assert.Equal(t, []string{"agent"}, g.SubjectClaims)
+	many := `"c0"` + strings.Repeat(`,"c"`, MaxClaims)
+	for name, raw := range map[string]string{
+		"invalid name":              `{"audiences":["a"],"claims":["a b"]}`,
+		"empty name":                `{"audiences":["a"],"claims":[""]}`,
+		"long name":                 `{"audiences":["a"],"claims":["` + strings.Repeat("n", MaxClaimNameLength+1) + `"]}`,
+		"too many":                  `{"audiences":["a"],"claims":[` + many + `]}`,
+		"subject claim not a claim": `{"audiences":["a"],"claims":["run"],"subject_claims":["agent"]}`,
+		"subject claim repeated":    `{"audiences":["a"],"claims":["agent"],"subject_claims":["agent","agent"]}`,
+		"claims not strings":        `{"audiences":["a"],"claims":[1]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseGrant(tailcfg.RawMessage(raw))
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestValidClaimName(t *testing.T) {
+	for _, name := range []string{"agent", "AGENT", "run_id", "agent-version", "a.b", "0"} {
+		assert.True(t, ValidClaimName(name), name)
+	}
+	for _, name := range []string{"", "a b", "a:b", "a/b", "é", strings.Repeat("n", MaxClaimNameLength+1)} {
+		assert.False(t, ValidClaimName(name), name)
+	}
+}
+
 func TestAuthorize(t *testing.T) {
 	t.Run("no grants", func(t *testing.T) {
 		assert.False(t, Authorize(nil, "a", true).Allowed)
@@ -88,6 +119,64 @@ func TestAuthorize(t *testing.T) {
 		d = Authorize(grants(`["a"]`), "a", false)
 		assert.False(t, d.Allowed, "a node with only invalid grants still has grants")
 	})
+
+	t.Run("claims from matching grants only, deduplicated and sorted", func(t *testing.T) {
+		d := Authorize(grants(
+			`{"audiences":["a"],"claims":["run","agent"]}`,
+			`{"audiences":["a"],"claims":["agent","person"]}`,
+			`{"audiences":["b"],"claims":["secret"]}`,
+		), "a", true)
+		assert.True(t, d.Allowed)
+		assert.Equal(t, []string{"agent", "person", "run"}, d.Claims)
+		assert.Len(t, d.SubjectClaims, 1, "neither grant has subject claims")
+	})
+
+	t.Run("no claims without grants", func(t *testing.T) {
+		d := Authorize(nil, "a", false)
+		assert.True(t, d.Allowed)
+		assert.Empty(t, d.Claims)
+		assert.Empty(t, d.SubjectClaims)
+	})
+
+	t.Run("distinct subject claims", func(t *testing.T) {
+		d := Authorize(grants(
+			`{"audiences":["a"],"claims":["agent","run"],"subject_claims":["agent"]}`,
+			`{"audiences":["a"],"claims":["agent"],"subject_claims":["agent"]}`,
+		), "a", true)
+		assert.Equal(t, [][]string{{"agent"}}, d.SubjectClaims)
+		d = Authorize(grants(
+			`{"audiences":["a"],"claims":["agent"],"subject_claims":["agent"]}`,
+			`{"audiences":["a"],"claims":["agent"]}`,
+		), "a", true)
+		assert.Len(t, d.SubjectClaims, 2)
+	})
+}
+
+func TestWithClaims(t *testing.T) {
+	claims := map[string]string{"agent": "researcher", "run": "42", "version": "7"}
+	tests := []struct {
+		name  string
+		lists [][]string
+		want  string
+	}{
+		{"no grants", nil, "agentd"},
+		{"no subject claims", [][]string{nil}, "agentd"},
+		{"in the grant's order", [][]string{{"version", "agent"}}, "agentd:version:7:agent:researcher"},
+		{"claims the request doesn't set are left out", [][]string{{"person", "agent"}}, "agentd:agent:researcher"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := WithClaims("agentd", tt.lists, claims)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+	_, err := WithClaims("agentd", [][]string{{"agent"}, nil}, claims)
+	require.ErrorIs(t, err, ErrSubjectConflict)
+	_, err = WithClaims("agentd", [][]string{{"agent"}}, map[string]string{"agent": "a:b"})
+	require.ErrorIs(t, err, ErrSubjectClaimValue)
+	_, err = WithClaims("agentd", [][]string{{"agent"}}, map[string]string{"agent": strings.Repeat("a", MaxSubjectLength)})
+	require.ErrorIs(t, err, ErrSubjectTooLong)
 }
 
 func TestSubject(t *testing.T) {

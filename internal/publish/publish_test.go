@@ -16,7 +16,7 @@ import (
 
 func docs(t *testing.T, keys ...*signing.Key) oidc.Documents {
 	t.Helper()
-	d, err := oidc.Build("https://oidc.example.com", "tailscale", keys)
+	d, err := oidc.Build("https://oidc.example.com", []string{"tailscale", "caller"}, keys)
 	require.NoError(t, err)
 	return d
 }

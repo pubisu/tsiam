@@ -43,6 +43,7 @@ func startServer(t *testing.T) *httptest.Server {
 			RequireGrant: true,
 			Subject:      config.SubjectNodeID,
 			Claim:        config.DefaultClaim,
+			CallerClaim:  config.DefaultCallerClaim,
 			RateLimit:    60,
 		},
 		Signing: config.Signing{Algorithms: []string{"ES256"}, RSABits: 3072, Bucket: "mem://"},
@@ -53,9 +54,10 @@ func startServer(t *testing.T) *httptest.Server {
 	key, err := signing.GenerateKey("ES256", signing.GenerateOptions{})
 	require.NoError(t, err)
 	issuer, err := signing.NewIssuer(signing.IssuerOptions{
-		Issuer: cfg.Issuer.URL,
-		Claim:  cfg.Issuer.Claim,
-		Keys:   []*signing.Key{key},
+		Issuer:      cfg.Issuer.URL,
+		Claim:       cfg.Issuer.Claim,
+		CallerClaim: cfg.Issuer.CallerClaim,
+		Keys:        []*signing.Key{key},
 	})
 	require.NoError(t, err)
 	srv, err := server.New(server.Options{
@@ -69,7 +71,7 @@ func startServer(t *testing.T) *httptest.Server {
 				IP4:    "100.64.1.2",
 				Tags:   []string{"tag:agentd"},
 				CapMap: tailcfg.PeerCapMap{buildinfo.Capability: []tailcfg.RawMessage{
-					`{"audiences":["` + audience + `"]}`,
+					`{"audiences":["` + audience + `"],"claims":["agent","run"],"subject_claims":["agent"]}`,
 				}},
 			}, nil
 		},
@@ -112,6 +114,66 @@ func TestTokenFromServer(t *testing.T) {
 
 	_, err = c.Token(t.Context(), client.Request{Audience: audience, Lifetime: 30 * time.Second})
 	require.ErrorContains(t, err, "at least 1m")
+}
+
+func TestClaimsFromServer(t *testing.T) {
+	ts := startServer(t)
+	c := &client.Client{Server: ts.URL, HTTP: ts.Client()}
+	want := map[string]string{"agent": "researcher", "run": "42"}
+	tok, err := c.Token(t.Context(), client.Request{Audience: audience, Claims: want})
+	require.NoError(t, err)
+	assert.Equal(t, "nAGENTD:agent:researcher", tok.Subject)
+	assert.Equal(t, want, tok.Claims)
+	claims := jwt.MapClaims{}
+	_, _, err = jwt.NewParser().ParseUnverified(tok.Token, claims)
+	require.NoError(t, err)
+	assert.Equal(t, "nAGENTD:agent:researcher", claims["sub"])
+	assert.Equal(t, map[string]any{"agent": "researcher", "run": "42"}, claims[config.DefaultCallerClaim])
+	cached := c.Cached(client.Request{Audience: audience, Claims: want})
+	want["agent"] = "changed after"
+	kept, err := cached.Token(t.Context())
+	require.NoError(t, err)
+	_, _, err = jwt.NewParser().ParseUnverified(kept, claims)
+	require.NoError(t, err)
+	assert.Equal(t, "nAGENTD:agent:researcher", claims["sub"], "Cached keeps its own copy of the claims")
+	_, err = c.Token(t.Context(), client.Request{Audience: audience, Claims: map[string]string{"person": "p"}})
+	var refused *client.Error
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "claim-not-granted", refused.Type)
+}
+
+// tokenFor is a TokenSource whose tokens follow each request's context
+type tokenFor struct{ forgotten []string }
+
+type tokenKey struct{}
+
+func (s *tokenFor) Token(ctx context.Context) (string, error) {
+	run, ok := ctx.Value(tokenKey{}).(string)
+	if !ok {
+		return "", errors.New("no run in the context")
+	}
+	return "token-for-" + run, nil
+}
+
+func (s *tokenFor) Forget(token string) { s.forgotten = append(s.forgotten, token) }
+
+func TestTransportTokenSource(t *testing.T) {
+	var auth string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(api.Close)
+	src := &tokenFor{}
+	hc := &http.Client{Transport: &client.Transport{Base: api.Client().Transport, Token: src}}
+	ctx := context.WithValue(t.Context(), tokenKey{}, "run-7")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.URL, nil)
+	require.NoError(t, err)
+	resp, err := hc.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, "Bearer token-for-run-7", auth)
+	assert.Equal(t, []string{"token-for-run-7"}, src.forgotten)
 }
 
 func TestEndpoint(t *testing.T) {
@@ -194,7 +256,7 @@ func startFake(t *testing.T) (*client.Client, *fake) {
 
 func TestFresh(t *testing.T) {
 	c, f := startFake(t)
-	fresh := c.Fresh(audience)
+	fresh := c.Fresh(client.Request{Audience: audience})
 	a, err := fresh(t.Context())
 	require.NoError(t, err)
 	b, err := fresh(t.Context())
@@ -205,7 +267,7 @@ func TestFresh(t *testing.T) {
 
 func TestCached(t *testing.T) {
 	c, f := startFake(t)
-	s := c.Cached(audience)
+	s := c.Cached(client.Request{Audience: audience})
 	first, err := s.Token(t.Context())
 	require.NoError(t, err)
 
@@ -244,7 +306,7 @@ func TestTransport(t *testing.T) {
 		}
 	}))
 	t.Cleanup(api.Close)
-	hc := &http.Client{Transport: &client.Transport{Base: api.Client().Transport, Token: c.Cached(audience)}}
+	hc := &http.Client{Transport: &client.Transport{Base: api.Client().Transport, Token: c.Cached(client.Request{Audience: audience})}}
 	get := func(path string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL+path, nil)
@@ -271,7 +333,7 @@ func TestTransport(t *testing.T) {
 	assert.Equal(t, 2, f.count())
 
 	down := &client.Client{Server: "http://127.0.0.1:9"}
-	broken := &http.Client{Transport: &client.Transport{Token: down.Cached(audience)}}
+	broken := &http.Client{Transport: &client.Transport{Token: down.Cached(client.Request{Audience: audience})}}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL, nil)
 	require.NoError(t, err)
 	resp, err := broken.Do(req)

@@ -45,6 +45,7 @@ func Defaults() map[string]any {
 		"issuer.require_grant":  true,
 		"issuer.subject":        SubjectNodeID,
 		"issuer.claim":          DefaultClaim,
+		"issuer.caller_claim":   DefaultCallerClaim,
 		"issuer.include_grants": false,
 		"issuer.rate_limit":     60,
 

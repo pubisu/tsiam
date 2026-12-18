@@ -109,7 +109,7 @@ A node gets a token only if both are true:
 1. The audience is in `issuer.audiences`.
 2. One of the node's grants for the `github.com/pubisu/tsiam` app capability lists the audience. With `issuer.require_grant: false`, nodes without any such grant can request every audience in `issuer.audiences`.
 
-A grant is an object with `audiences` and, optionally, `subject`. Grants with other fields are skipped and logged.
+A grant is an object with `audiences` and, optionally, `subject`, `claims`, and `subject_claims`. Grants with other fields are skipped and logged.
 
 With `issuer.subject: grant`, the `sub` claim is the `subject` of the grants that allow the audience. That way, a group of nodes can share one identity at the relying party. If those grants set different subjects, the request is refused. Without a subject, `sub` is the node ID.
 
@@ -118,6 +118,23 @@ With `issuer.subject: grant`, the `sub` claim is the `subject` of the grants tha
 ```
 
 Subjects are limited to 127 bytes, the most Google Cloud accepts for `google.subject`.
+
+### Claims from the caller
+
+tsiam knows only the node that calls it. A program on the node can say more about the work a token is for, such as which job or which of its users, the way a GitHub Actions token names its repository and workflow. A grant's `claims` lists the claims the node may set. The request sets them in `claims`, and the token carries them in the `caller` claim (`issuer.caller_claim`), apart from the node's identity in the `tailscale` claim. tsiam doesn't check them: they're the caller's word, which tsiam signs. A request with a claim that no grant for the audience allows is refused.
+
+`subject_claims` adds some of them to `sub`, in its order, as `:name:value` for each that the request sets, as GitHub Actions does with its subject claims. Relying parties can then match one caller's tokens by a subject prefix, and a part of its work by the whole subject:
+
+```json
+"github.com/pubisu/tsiam": [{
+  "audiences": ["https://api.example.com"],
+  "subject": "agentd",
+  "claims": ["agent", "run"],
+  "subject_claims": ["agent"]
+}]
+```
+
+With `issuer.subject: grant`, a request with the claims `{"agent": "researcher", "run": "42"}` gets the subject `agentd:agent:researcher`, and one without them `agentd`. Grants for the same audience must agree on `subject_claims`. A grant allows at most 16 claims, and a request sets at most 16. Names are 1 to 64 letters, digits, `_`, `-`, or `.`, and values 1 to 256 bytes without control characters; the values of subject claims can't contain `:`.
 
 ## Getting tokens
 
@@ -159,8 +176,11 @@ The request has these fields. Only `audience` is required:
 | `audience` | Audience of the token, the `aud` claim |
 | `algorithm` | One of `signing.algorithms`; the first by default |
 | `lifetime_seconds` | Lifetime, at least 60; tokens never live longer than `issuer.ttl` |
+| `claims` | An object of string claims for the `caller` claim, as the node's grants allow; the response repeats them |
 
-Clients that can only send GET requests, such as Google Cloud's URL-sourced credentials, can pass the same fields as query parameters. They must also send the header `Tsiam-Request: true`:
+`tsiam token` sets claims with `--claim name=value`, once for each.
+
+Clients that can only send GET requests, such as Google Cloud's URL-sourced credentials, can pass the same fields as query parameters, except `claims`. They must also send the header `Tsiam-Request: true`:
 
 ```sh
 curl -fsS -H 'Tsiam-Request: true' 'https://tsiam.example.ts.net/v1/token?audience=sts.amazonaws.com&lifetime_seconds=120'
@@ -181,8 +201,8 @@ c := &client.Client{Server: "tsiam"} // with tsnet, HTTP: srv.HTTPClient()
 tok, err := c.Token(ctx, client.Request{Audience: "sts.amazonaws.com"})
 ```
 
-- `c.Fresh(audience)` returns a function that gets a new token on every call. Give it to SDKs that exchange tokens for their own credentials, such as Anthropic's `option.WithFederationTokenProvider`, or OpenAI's subject token providers: Anthropic accepts each token only once.
-- `c.Cached(audience)` keeps a token until a minute before it expires, and `client.Transport` sends it as the bearer token of every request, for APIs that check tsiam's tokens themselves.
+- `c.Fresh(req)` returns a function that gets a new token, as the `client.Request` asks, on every call. Give it to SDKs that exchange tokens for their own credentials, such as Anthropic's `option.WithFederationTokenProvider`, or OpenAI's subject token providers: Anthropic accepts each token only once.
+- `c.Cached(req)` keeps a token until a minute before it expires, and `client.Transport` sends it as the bearer token of every request, for APIs that check tsiam's tokens themselves. The transport takes any `client.TokenSource`, such as one that picks a token by the request's context.
 
 Refusals are `*client.Error`, with the problem's status, name, title, and detail.
 
@@ -205,6 +225,9 @@ Refusals are `*client.Error`, with the problem's status, name, title, and detail
     "addresses": ["100.64.0.5", "fd7a:115c:a1e0::5"],
     "tags": ["tag:ci"],             // or "user" for untagged nodes
     "grants": []                    // with issuer.include_grants
+  },
+  "caller": {                       // see issuer.caller_claim; only with claims
+    "job": "nightly-build"          // as the request set them, which the grants allow
   }
 }
 ```
@@ -221,14 +244,16 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`
 | 400 | `unknown-algorithm` | No key for the requested algorithm |
 | 400 | `invalid-lifetime` | `lifetime_seconds` isn't a whole number of seconds, at least 60 |
 | 400 | `missing-request-header` | A GET request doesn't have `Tsiam-Request: true` |
+| 400 | `invalid-claims` | Too many claims, or a name or value that isn't allowed |
 | 403 | `browser-request` | The request came from a web browser |
 | 403 | `unknown-node`, `foreign-node` | The caller isn't a node of this tailnet |
 | 403 | `expired-node-key`, `restricted-node` | The node's key has expired, or the node is restricted |
 | 403 | `audience-not-configured` | The audience isn't in `issuer.audiences` |
 | 403 | `audience-not-granted` | The node's grants don't allow the audience |
-| 403 | `ambiguous-subject` | The grants that allow the audience set different subjects |
+| 403 | `ambiguous-subject` | The grants that allow the audience set different subjects, or subject claims |
+| 403 | `claim-not-granted` | The node's grants for the audience don't allow a claim the request sets |
 | 405 | `method-not-allowed` | A HEAD request to the token endpoint |
-| 413, 415 | `body-too-large`, `unsupported-media-type` | The body is over 4 KiB, or isn't JSON |
+| 413, 415 | `body-too-large`, `unsupported-media-type` | The body is over 8 KiB, or isn't JSON |
 | 429 | `rate-limited` | The node made more than `issuer.rate_limit` requests in a minute |
 
 ## Endpoints

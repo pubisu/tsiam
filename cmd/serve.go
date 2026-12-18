@@ -129,7 +129,7 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 	if issuerURL == "" {
 		issuerURL = "https://" + n.Name()
 	}
-	issuer, err := signing.NewIssuer(signing.IssuerOptions{Issuer: issuerURL, Claim: cfg.Issuer.Claim, Keys: keys})
+	issuer, err := signing.NewIssuer(signing.IssuerOptions{Issuer: issuerURL, Claim: cfg.Issuer.Claim, CallerClaim: cfg.Issuer.CallerClaim, Keys: keys})
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func loadKeys(ctx context.Context, cfg *config.Config, log *slog.Logger) (keys [
 // Writes the discovery document and JWKS to publish.bucket.
 // If the JWKS kept keys from an earlier run, it returns a function that removes them once their tokens have expired.
 func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.Key, log *slog.Logger) (func(context.Context), error) {
-	docs, err := oidc.Build(cfg.Issuer.URL, cfg.Issuer.Claim, keys)
+	docs, err := oidc.Build(cfg.Issuer.URL, []string{cfg.Issuer.Claim, cfg.Issuer.CallerClaim}, keys)
 	if err != nil {
 		return nil, err
 	}

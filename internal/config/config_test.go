@@ -71,6 +71,7 @@ func TestLoadWithoutFile(t *testing.T) {
 	assert.True(t, cfg.Issuer.RequireGrant)
 	assert.Equal(t, SubjectNodeID, cfg.Issuer.Subject)
 	assert.Equal(t, DefaultClaim, cfg.Issuer.Claim)
+	assert.Equal(t, DefaultCallerClaim, cfg.Issuer.CallerClaim)
 	assert.Equal(t, []string{"RS256"}, cfg.Signing.Algorithms)
 	assert.Equal(t, 3072, cfg.Signing.RSABits)
 	assert.Empty(t, cfg.Signing.Bucket, "signing.bucket has no default; validation requires it")
@@ -172,6 +173,7 @@ func valid() *Config {
 			RequireGrant: true,
 			Subject:      SubjectNodeID,
 			Claim:        DefaultClaim,
+			CallerClaim:  DefaultCallerClaim,
 			RateLimit:    60,
 		},
 		Signing: Signing{Algorithms: []string{"RS256"}, RSABits: 3072, Bucket: "file:///var/lib/tsiam", EncryptionKey: "hpke:///etc/tsiam/key"},
@@ -224,6 +226,9 @@ func TestValidateErrors(t *testing.T) {
 		"subject":               {func(c *Config) { c.Issuer.Subject = "capability" }, "issuer.subject"},
 		"reserved claim":        {func(c *Config) { c.Issuer.Claim = "sub" }, "issuer.claim"},
 		"empty claim":           {func(c *Config) { c.Issuer.Claim = "" }, "issuer.claim"},
+		"reserved caller claim": {func(c *Config) { c.Issuer.CallerClaim = "aud" }, "issuer.caller_claim"},
+		"empty caller claim":    {func(c *Config) { c.Issuer.CallerClaim = "" }, "issuer.caller_claim"},
+		"caller claim is claim": {func(c *Config) { c.Issuer.CallerClaim = DefaultClaim }, "issuer.caller_claim"},
 		"rate limit":            {func(c *Config) { c.Issuer.RateLimit = -1 }, "issuer.rate_limit"},
 		"no algorithms":         {func(c *Config) { c.Signing.Algorithms = nil }, "signing.algorithms"},
 		"unknown algorithm":     {func(c *Config) { c.Signing.Algorithms = []string{"HS256"} }, "isn't supported"},

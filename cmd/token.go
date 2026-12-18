@@ -36,6 +36,8 @@ type tokenOptions struct {
 	Output    string
 	Refresh   bool
 	Timeout   time.Duration
+	// Claims for the caller claim, as name=value
+	Claims []string
 }
 
 func newTokenCommand() *cobra.Command {
@@ -47,9 +49,12 @@ func newTokenCommand() *cobra.Command {
 
 Without --output, prints the token. With --output, writes it to a file only its owner can read, which SDKs can read as a web identity token file. With --refresh, keeps running and replaces the token at half its lifetime.
 
-Every flag can also be set with an environment variable: --server is TSIAM_TOKEN_SERVER, --audience is TSIAM_TOKEN_AUDIENCE, and so on.`,
+--claim adds a claim to the token's caller claim, as the node's grants allow; repeat it for more.
+
+Every flag can also be set with an environment variable: --server is TSIAM_TOKEN_SERVER, --audience is TSIAM_TOKEN_AUDIENCE, and so on. TSIAM_TOKEN_CLAIM takes claims separated by spaces.`,
 		Example: `  tsiam token --server tsiam --audience sts.amazonaws.com
-  tsiam token --server tsiam --audience api://AzureADTokenExchange --output /run/tsiam/azure.jwt --refresh`,
+  tsiam token --server tsiam --audience api://AzureADTokenExchange --output /run/tsiam/azure.jwt --refresh
+  tsiam token --server tsiam --audience https://api.example.com --claim agent=researcher --claim run=42`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			err := v.BindPFlags(cmd.Flags())
@@ -64,6 +69,7 @@ Every flag can also be set with an environment variable: --server is TSIAM_TOKEN
 				Output:    v.GetString("output"),
 				Refresh:   v.GetBool("refresh"),
 				Timeout:   v.GetDuration("timeout"),
+				Claims:    v.GetStringSlice("claim"),
 			}
 			return runToken(cmd.Context(), opts, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
@@ -76,6 +82,7 @@ Every flag can also be set with an environment variable: --server is TSIAM_TOKEN
 	fs.StringP("output", "o", "", "file to write the token to")
 	fs.Bool("refresh", false, "keep running and refresh the token in --output")
 	fs.Duration("timeout", 30*time.Second, "timeout of each request")
+	fs.StringArray("claim", nil, "a claim for the token's caller claim, as name=value; repeat for more")
 	v.SetEnvPrefix("TSIAM_TOKEN")
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
 	v.AutomaticEnv()
@@ -104,6 +111,16 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 		HTTP:   &http.Client{Timeout: opts.Timeout, Transport: tokenTransport},
 	}
 	treq := client.Request{Audience: opts.Audience, Algorithm: opts.Algorithm, Lifetime: opts.Lifetime}
+	for _, c := range opts.Claims {
+		name, value, ok := strings.Cut(c, "=")
+		if !ok || name == "" {
+			return fmt.Errorf("--claim %q isn't name=value", c)
+		}
+		if treq.Claims == nil {
+			treq.Claims = map[string]string{}
+		}
+		treq.Claims[name] = value
+	}
 
 	if !opts.Refresh {
 		tok, err := tokens.Token(ctx, treq)

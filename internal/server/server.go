@@ -26,7 +26,7 @@ const (
 	// PathHealth answers 200 when the server is up.
 	PathHealth = "/health"
 
-	maxBodyBytes        = 4 << 10
+	maxBodyBytes        = 8 << 10
 	publicRatePerSecond = 10
 	publicCacheControl  = "public, max-age=300"
 	shutdownTimeout     = 5 * time.Second
@@ -109,7 +109,7 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("failed to create the token counter: %w", err)
 	}
 
-	s.docs, err = oidc.Build(s.issuer.URL(), s.issuer.Claim(), s.issuer.Keys())
+	s.docs, err = oidc.Build(s.issuer.URL(), []string{s.issuer.Claim(), s.issuer.CallerClaim()}, s.issuer.Keys())
 	if err != nil {
 		return nil, err
 	}

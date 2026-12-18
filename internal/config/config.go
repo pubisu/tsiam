@@ -54,6 +54,9 @@ const (
 // DefaultClaim is the default name of the claim with the node's identity.
 const DefaultClaim = "tailscale"
 
+// DefaultCallerClaim is the default name of the claim with the claims a caller sets.
+const DefaultCallerClaim = "caller"
+
 // Issuer configures issued tokens.
 type Issuer struct {
 	// Public issuer URL; https://<node's MagicDNS name> if empty
@@ -68,6 +71,8 @@ type Issuer struct {
 	Subject string `mapstructure:"subject"`
 	// Name of the claim with the node's identity
 	Claim string `mapstructure:"claim"`
+	// Name of the claim with the claims a caller sets, as its grants allow
+	CallerClaim string `mapstructure:"caller_claim"`
 	// Add the node's tsiam grants to the identity claim
 	IncludeGrants bool `mapstructure:"include_grants"`
 	// Token requests per minute from each node; 0 for no limit

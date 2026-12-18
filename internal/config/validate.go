@@ -105,6 +105,14 @@ func (c *Config) Validate() (warnings []string, err error) {
 	case slices.Contains(reservedClaims, is.Claim):
 		fail("issuer.claim can't be %q, a claim with its own meaning", is.Claim)
 	}
+	switch {
+	case is.CallerClaim == "" || !validate.IsPrintableASCII(is.CallerClaim):
+		fail("issuer.caller_claim must be printable ASCII characters")
+	case slices.Contains(reservedClaims, is.CallerClaim):
+		fail("issuer.caller_claim can't be %q, a claim with its own meaning", is.CallerClaim)
+	case is.CallerClaim == is.Claim:
+		fail("issuer.caller_claim can't be issuer.claim, %q", is.Claim)
+	}
 	if is.RateLimit < 0 {
 		fail("issuer.rate_limit can't be negative")
 	}
