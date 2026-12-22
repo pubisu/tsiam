@@ -282,6 +282,30 @@ func TestIssueCallerClaim(t *testing.T) {
 	assert.NotContains(t, claims, "caller")
 }
 
+// A WAG has its own typ header, and a nickname when the request has one; other tokens are JWTs without one
+func TestIssueTypeAndNickname(t *testing.T) {
+	k := testKeys(t)["ES256"]
+	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{k}})
+	require.NoError(t, err)
+	parse := func(req Request) *jwt.Token {
+		tok, err := iss.Issue(req)
+		require.NoError(t, err)
+		parsed, err := jwt.Parse(tok.Raw, func(*jwt.Token) (any, error) { return k.Public(), nil })
+		require.NoError(t, err)
+		return parsed
+	}
+	wag := parse(Request{Subject: "s", Audience: "https://as.example.com", Lifetime: time.Minute, Type: TypeWAG, Nickname: "Researcher"})
+	assert.Equal(t, "oauth-wag+jwt", wag.Header["typ"])
+	claims, ok := wag.Claims.(jwt.MapClaims)
+	require.True(t, ok)
+	assert.Equal(t, "Researcher", claims["nickname"])
+	plain := parse(Request{Subject: "s", Audience: "a", Lifetime: time.Minute})
+	assert.Equal(t, "JWT", plain.Header["typ"])
+	claims, ok = plain.Claims.(jwt.MapClaims)
+	require.True(t, ok)
+	assert.NotContains(t, claims, "nickname")
+}
+
 func TestIssueErrors(t *testing.T) {
 	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "c", CallerClaim: "caller", Keys: []*Key{testKeys(t)["ES256"]}})
 	require.NoError(t, err)

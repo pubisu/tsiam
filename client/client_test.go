@@ -142,6 +142,30 @@ func TestClaimsFromServer(t *testing.T) {
 	assert.Equal(t, "claim-not-granted", refused.Type)
 }
 
+// A WAG: the profile and the nickname reach the server, and the token is typed as one
+func TestWAGFromServer(t *testing.T) {
+	ts := startServer(t)
+	c := &client.Client{Server: ts.URL, HTTP: ts.Client()}
+	tok, err := c.Token(t.Context(), client.Request{
+		Audience: audience,
+		Profile:  client.ProfileWAG,
+		Nickname: "Researcher",
+		Claims:   map[string]string{"agent": "0193e7a0"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, client.ProfileWAG, tok.Profile)
+	claims := jwt.MapClaims{}
+	parsed, _, err := jwt.NewParser().ParseUnverified(tok.Token, claims)
+	require.NoError(t, err)
+	assert.Equal(t, "oauth-wag+jwt", parsed.Header["typ"])
+	assert.Equal(t, "nAGENTD:agent:0193e7a0", claims["sub"])
+	assert.Equal(t, "Researcher", claims["nickname"])
+	_, err = c.Token(t.Context(), client.Request{Audience: audience, Nickname: "Researcher"})
+	var refused *client.Error
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "invalid-nickname", refused.Type)
+}
+
 // tokenFor is a TokenSource whose tokens follow each request's context
 type tokenFor struct{ forgotten []string }
 

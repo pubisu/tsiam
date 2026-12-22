@@ -544,6 +544,91 @@ func TestTokenClaims(t *testing.T) {
 	})
 }
 
+// A WAG for an agent: the typ header says what it is, sub names the agent for good, and the nickname is for showing
+func TestTokenWAG(t *testing.T) {
+	const grant = `{"audiences":["https://api.example.com"],"subject":"agentd","claims":["agent_id"],"subject_claims":["agent_id"]}`
+	harness := func(t *testing.T, subject string) *harness {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = subject })
+		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"]}`)
+		return h
+	}
+	header := func(t *testing.T, token string) map[string]any {
+		parsed, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{})
+		require.NoError(t, err)
+		return parsed.Header
+	}
+	t.Run("issued", func(t *testing.T) {
+		h := harness(t, config.SubjectGrant)
+		rec := h.token(`{"audience":"https://api.example.com","profile":"wag","nickname":"Researcher","claims":{"agent_id":"0193e7a0"}}`)
+		resp, claims := verify(t, rec)
+		assert.Equal(t, "oauth-wag+jwt", header(t, resp.Token)["typ"])
+		assert.Equal(t, ProfileWAG, resp.Profile)
+		assert.Equal(t, "agentd:agent_id:0193e7a0", claims["sub"])
+		assert.Equal(t, audAPI, claims["aud"])
+		assert.Equal(t, "Researcher", claims["nickname"])
+		assert.NotEmpty(t, claims["jti"])
+		exp, ok := claims["exp"].(float64)
+		require.True(t, ok)
+		iat, ok := claims["iat"].(float64)
+		require.True(t, ok)
+		assert.InDelta(t, 300, exp-iat, 0, "an issuer.ttl of 5m: short, as the draft asks")
+		assert.Contains(t, h.logs.String(), "profile=wag")
+	})
+	t.Run("other tokens stay JWTs", func(t *testing.T) {
+		resp, claims := verify(t, harness(t, config.SubjectGrant).token(`{"audience":"sts.amazonaws.com"}`))
+		assert.Equal(t, "JWT", header(t, resp.Token)["typ"])
+		assert.Empty(t, resp.Profile)
+		assert.NotContains(t, claims, "nickname")
+	})
+	t.Run("by GET", func(t *testing.T) {
+		h := harness(t, config.SubjectNodeID)
+		resp, _ := verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag"))
+		assert.Equal(t, "oauth-wag+jwt", header(t, resp.Token)["typ"])
+		assert.Equal(t, "invalid-request", problemType(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag&nickname=x")))
+	})
+	for name, tt := range map[string]struct {
+		subject string
+		body    string
+		status  int
+		want    string
+	}{
+		"unknown profile":           {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"jwt"}`, http.StatusBadRequest, "invalid-profile"},
+		"nickname without profile":  {config.SubjectGrant, `{"audience":"https://api.example.com","nickname":"R"}`, http.StatusBadRequest, "invalid-nickname"},
+		"long nickname":             {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","nickname":"` + strings.Repeat("é", MaxNicknameLength+1) + `"}`, http.StatusBadRequest, "invalid-nickname"},
+		"nickname control chars":    {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","nickname":"a\u0000b"}`, http.StatusBadRequest, "invalid-nickname"},
+		"audience not an issuer":    {config.SubjectGrant, `{"audience":"sts.amazonaws.com","profile":"wag"}`, http.StatusBadRequest, "invalid-audience"},
+		"subject from a node name":  {config.SubjectNodeName, `{"audience":"https://api.example.com","profile":"wag"}`, http.StatusForbidden, "unstable-subject"},
+		"audience not configured":   {config.SubjectGrant, `{"audience":"https://other.example.com","profile":"wag"}`, http.StatusForbidden, "audience-not-configured"},
+		"nickname of 64 characters": {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","nickname":"` + strings.Repeat("é", MaxNicknameLength) + `"}`, http.StatusOK, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := harness(t, tt.subject).token(tt.body)
+			assert.Equal(t, tt.status, rec.Code, rec.Body.String())
+			if tt.want != "" {
+				assert.Equal(t, tt.want, problemType(t, rec))
+			}
+		})
+	}
+}
+
+func TestIsIssuerURL(t *testing.T) {
+	for s, want := range map[string]bool{
+		"https://as.example.com":          true,
+		"https://as.example.com/tenant/1": true,
+		"sts.amazonaws.com":               false,
+		"http://as.example.com":           false,
+		"https://":                        false,
+		"https://u:p@as.example.com":      false,
+		"https://as.example.com?x=1":      false,
+		"https://as.example.com?":         false,
+		"https://as.example.com#a":        false,
+		"https://as.example.com#":         false,
+		"api://AzureADTokenExchange":      false,
+	} {
+		assert.Equal(t, want, isIssuerURL(s), s)
+	}
+}
+
 func TestTokenNodeChecks(t *testing.T) {
 	tests := []struct {
 		name   string

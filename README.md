@@ -177,10 +177,12 @@ The request has these fields. Only `audience` is required:
 | `algorithm` | One of `signing.algorithms`; the first by default |
 | `lifetime_seconds` | Lifetime, at least 60; tokens never live longer than `issuer.ttl` |
 | `claims` | An object of string claims for the `caller` claim, as the node's grants allow; the response repeats them |
+| `profile` | `wag` for a [workload authorization grant](#workload-authorization-grants); the response repeats it |
+| `nickname` | A `wag` token's name to show, at most 64 characters |
 
 `tsiam token` sets claims with `--claim name=value`, once for each.
 
-Clients that can only send GET requests, such as Google Cloud's URL-sourced credentials, can pass the same fields as query parameters, except `claims`. They must also send the header `Tsiam-Request: true`:
+Clients that can only send GET requests, such as Google Cloud's URL-sourced credentials, can pass the same fields as query parameters, except `claims` and `nickname`. They must also send the header `Tsiam-Request: true`:
 
 ```sh
 curl -fsS -H 'Tsiam-Request: true' 'https://tsiam.example.ts.net/v1/token?audience=sts.amazonaws.com&lifetime_seconds=120'
@@ -203,6 +205,7 @@ tok, err := c.Token(ctx, client.Request{Audience: "sts.amazonaws.com"})
 
 - `c.Fresh(req)` returns a function that gets a new token, as the `client.Request` asks, on every call. Give it to SDKs that exchange tokens for their own credentials, such as Anthropic's `option.WithFederationTokenProvider`, or OpenAI's subject token providers: Anthropic accepts each token only once.
 - `c.Cached(req)` keeps a token until a minute before it expires, and `client.Transport` sends it as the bearer token of every request, for APIs that check tsiam's tokens themselves. The transport takes any `client.TokenSource`, such as one that picks a token by the request's context.
+- A request with `Profile: client.ProfileWAG` asks for a [workload authorization grant](#workload-authorization-grants), with a `Nickname` if it has one. Exchange each for an access token once, with `c.Fresh(req)`, and keep the access token instead.
 
 Refusals are `*client.Error`, with the problem's status, name, title, and detail.
 
@@ -234,13 +237,59 @@ Refusals are `*client.Error`, with the problem's status, name, title, and detail
 
 A token never outlives the Tailscale key of the node it was issued to.
 
+### Workload authorization grants
+
+A workload authorization grant, or WAG ([draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/draft-carleton-workload-authz-grant/)), is a token an agent presents to a service's authorization server, for an access token of its own: the service knows which agent calls, gives it only what that agent may have, and can cut one agent off without the others. tsiam is then the agents' Workload Identity Provider. The draft is an individual one, and may change.
+
+Ask for one with `"profile": "wag"`, its audience the authorization server's issuer: an `https://` URL without credentials, a query, or a fragment, granted as any audience is. tsiam signs the same token as for any relying party, with the typ header `oauth-wag+jwt`, which an authorization server requires, and which a relying party that expects an ID token refuses, so the one token can't serve as the other. A `nickname` names the agent for people to read; the draft forbids authorizing by it.
+
+```jsonc
+// header: {"alg": "RS256", "kid": "...", "typ": "oauth-wag+jwt"}
+{
+  "iss": "https://oidc.example.com",
+  "sub": "agentd:agent_id:0193e7a0", // the agent, for good
+  "aud": "https://auth.example.com", // the authorization server's issuer
+  "iat": 1797422400,
+  "nbf": 1797422400,
+  "exp": 1797422700,                 // keep issuer.ttl short: the access token follows it
+  "jti": "Yb3h0Ry1oQ...",
+  "nickname": "Researcher",
+  "tailscale": { "...": "..." },     // as for any token
+  "caller": { "agent_id": "0193e7a0" }
+}
+```
+
+An authorization server takes a subject it hasn't seen as a new agent, and one it has as the same, so a WAG's `sub` must never name another agent. With `issuer.subject: node_name`, which a new node can take, tsiam refuses WAGs (`unstable-subject`); node IDs, and a grant's subject, are kept. A program that runs several agents, such as agentd, names each with a subject claim whose values it never reuses, such as the agent's ID rather than its name:
+
+```json
+"github.com/pubisu/tsiam": [{
+  "audiences": ["https://auth.example.com"],
+  "subject": "agentd",
+  "claims": ["agent_id", "run"],
+  "subject_claims": ["agent_id"]
+}]
+```
+
+The agent then sends the WAG to the authorization server's token endpoint, as RFC 7523's jwt-bearer grant:
+
+```sh
+curl -fsS https://auth.example.com/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+  -d assertion="$(tsiam token --server tsiam --audience https://auth.example.com --profile wag --nickname Researcher --claim agent_id=0193e7a0)" \
+  -d resource=https://mcp.example.com
+```
+
+The authorization server trusts tsiam as a Workload Identity Provider: its administrator registers `issuer.url`, and the server finds the keys in the discovery document's `jwks_uri`, so publish them or use Funnel, as for any relying party; a server that takes a JWK Set pasted in takes the output of `tsiam jwks`. The draft leaves open whether a server refuses a `jti` it has seen, and the grant is a bearer token: keep `issuer.ttl` short, five minutes by default, and ask for a new WAG for each exchange.
+
 ### Errors
 
 Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`), with a `type` of `urn:tsiam:problem:<name>`:
 
 | Status | Name | Meaning |
 | --- | --- | --- |
-| 400 | `invalid-request`, `missing-audience`, `invalid-audience` | The body isn't a valid token request |
+| 400 | `invalid-request`, `missing-audience`, `invalid-audience` | The body isn't a valid token request, or a `wag` token's audience isn't an `https://` issuer URL |
+| 400 | `invalid-profile` | The profile isn't `wag` |
+| 400 | `invalid-nickname` | A nickname without the `wag` profile, longer than 64 characters, or with control characters |
 | 400 | `unknown-algorithm` | No key for the requested algorithm |
 | 400 | `invalid-lifetime` | `lifetime_seconds` isn't a whole number of seconds, at least 60 |
 | 400 | `missing-request-header` | A GET request doesn't have `Tsiam-Request: true` |
@@ -252,6 +301,7 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`
 | 403 | `audience-not-granted` | The node's grants don't allow the audience |
 | 403 | `ambiguous-subject` | The grants that allow the audience set different subjects, or subject claims |
 | 403 | `claim-not-granted` | The node's grants for the audience don't allow a claim the request sets |
+| 403 | `unstable-subject` | A `wag` token, with `issuer.subject: node_name`, which a new node can take |
 | 405 | `method-not-allowed` | A HEAD request to the token endpoint |
 | 413, 415 | `body-too-large`, `unsupported-media-type` | The body is over 8 KiB, or isn't JSON |
 | 429 | `rate-limited` | The node made more than `issuer.rate_limit` requests in a minute |

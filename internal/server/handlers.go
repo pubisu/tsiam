@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -31,6 +32,13 @@ const HeaderRequest = "Tsiam-Request"
 // MinLifetimeSeconds is the shortest token lifetime a request can ask for.
 const MinLifetimeSeconds = 60
 
+// ProfileWAG asks for a workload authorization grant (draft-carleton-workload-authz-grant): a token an agent presents to an
+// authorization server, its audience, for an access token of its own, with the jwt-bearer grant.
+const ProfileWAG = "wag"
+
+// MaxNicknameLength is the longest nickname of a WAG, in characters, as the draft recommends.
+const MaxNicknameLength = 64
+
 // TokenRequest is a token request: the JSON body of a POST, or the query parameters of a GET.
 type TokenRequest struct {
 	Audience string `json:"audience"`
@@ -40,10 +48,14 @@ type TokenRequest struct {
 	LifetimeSeconds int64 `json:"lifetime_seconds,omitempty"`
 	// Claims for the caller claim, which the node's grants must allow; POST only
 	Claims map[string]string `json:"claims,omitempty"`
+	// ProfileWAG for a WAG; a token for any relying party if empty
+	Profile string `json:"profile,omitempty"`
+	// A WAG's nickname claim: a name to show, never to authorize by; POST only
+	Nickname string `json:"nickname,omitempty"`
 }
 
 // Query parameters of a GET token request
-var tokenQueryParams = []string{"audience", "algorithm", "lifetime_seconds"}
+var tokenQueryParams = []string{"audience", "algorithm", "lifetime_seconds", "profile"}
 
 // TokenResponse is the body of a successful token response.
 type TokenResponse struct {
@@ -55,6 +67,8 @@ type TokenResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	// Claims in the caller claim, as the request set them
 	Claims map[string]string `json:"claims,omitempty"`
+	// The profile, as the request asked for it
+	Profile string `json:"profile,omitempty"`
 }
 
 // Value of the identity claim
@@ -165,6 +179,17 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probInvalidClaims.withDetail(err.Error()))
 		return
 	}
+	// A WAG's subject names one agent for good: an authorization server takes a subject it hasn't seen for a new agent, and
+	// one it has for the same, so a node name, which a new node can take, won't do
+	var typ string
+	if req.Profile == ProfileWAG {
+		if s.cfg.Issuer.Subject == config.SubjectNodeName {
+			log.WarnContext(ctx, "Refused a WAG whose subject would be a node name")
+			s.writeProblem(w, r, probUnstableSubject)
+			return
+		}
+		typ = signing.TypeWAG
+	}
 
 	// A request can ask for a shorter lifetime, and tokens don't outlive the node's key
 	lifetime := s.cfg.Issuer.TTL
@@ -182,6 +207,8 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		Lifetime:  lifetime,
 		Identity:  s.identityClaim(id),
 		Caller:    req.Claims,
+		Type:      typ,
+		Nickname:  req.Nickname,
 	})
 	switch {
 	case errors.Is(err, signing.ErrUnknownAlgorithm):
@@ -193,8 +220,11 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		return
 	}
 
-	log.InfoContext(ctx, "Issued a token", slog.String("jti", tok.ID), slog.String("subject", subject), slog.String("algorithm", tok.Algorithm), slog.Time("expires", tok.ExpiresAt), slog.Any("claims", req.Claims))
+	log.InfoContext(ctx, "Issued a token", slog.String("jti", tok.ID), slog.String("subject", subject), slog.String("algorithm", tok.Algorithm), slog.Time("expires", tok.ExpiresAt), slog.Any("claims", req.Claims), slog.String("profile", req.Profile))
 	attrs := []attribute.KeyValue{attribute.String("audience", req.Audience), attribute.String("algorithm", tok.Algorithm)}
+	if req.Profile != "" {
+		attrs = append(attrs, attribute.String("profile", req.Profile))
+	}
 	if s.cfg.Metrics.NodeAttribute {
 		attrs = append(attrs, attribute.String("node", id.Name))
 	}
@@ -208,6 +238,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		IssuedAt:  tok.IssuedAt,
 		ExpiresAt: tok.ExpiresAt,
 		Claims:    req.Claims,
+		Profile:   req.Profile,
 	})
 }
 
@@ -250,7 +281,7 @@ func decodeTokenQuery(rawQuery string) (TokenRequest, *problem) {
 		}
 	}
 
-	req := TokenRequest{Audience: q.Get("audience"), Algorithm: q.Get("algorithm")}
+	req := TokenRequest{Audience: q.Get("audience"), Algorithm: q.Get("algorithm"), Profile: q.Get("profile")}
 	if v := q.Get("lifetime_seconds"); v != "" {
 		req.LifetimeSeconds, err = strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -270,6 +301,16 @@ func checkTokenRequest(req TokenRequest) *problem {
 		return &probUnknownAlgorithm
 	case req.LifetimeSeconds != 0 && req.LifetimeSeconds < MinLifetimeSeconds:
 		return &probInvalidLifetime
+	case req.Profile != "" && req.Profile != ProfileWAG:
+		return &probInvalidProfile
+	case req.Nickname != "" && req.Profile != ProfileWAG:
+		p := probInvalidNickname.withDetail("Only a wag token has a nickname")
+		return &p
+	case utf8.RuneCountInString(req.Nickname) > MaxNicknameLength || validate.HasControlChars(req.Nickname):
+		return &probInvalidNickname
+	case req.Profile == ProfileWAG && !isIssuerURL(req.Audience):
+		p := probInvalidAudience.withDetail("A wag token's audience is an authorization server's issuer: an https:// URL without credentials, a query, or a fragment")
+		return &p
 	case len(req.Claims) > authz.MaxClaims:
 		p := probInvalidClaims.withDetail(fmt.Sprintf("A request can set at most %d claims", authz.MaxClaims))
 		return &p
@@ -291,6 +332,17 @@ func checkTokenRequest(req TokenRequest) *problem {
 		return &p
 	}
 	return nil
+}
+
+// Reports whether s can be an authorization server's issuer identifier (RFC 8414): an https URL without credentials, a query,
+// or a fragment, as a WAG's audience must be.
+func isIssuerURL(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "https" && u.Host != "" && u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" &&
+		!strings.Contains(s, "#")
 }
 
 func (s *Server) unknownAlgorithm(w http.ResponseWriter, r *http.Request) {

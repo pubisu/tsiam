@@ -13,6 +13,10 @@ import (
 // ErrUnknownAlgorithm means a token was requested with an algorithm the issuer has no key for.
 var ErrUnknownAlgorithm = errors.New("no signing key for the algorithm")
 
+// TypeWAG is the typ header of a workload authorization grant (draft-carleton-workload-authz-grant): an authorization server
+// takes such a token only with it, and a relying party that expects an ID token doesn't.
+const TypeWAG = "oauth-wag+jwt"
+
 // Issuer signs tokens with one key per algorithm.
 type Issuer struct {
 	issuer      string
@@ -96,6 +100,10 @@ type Request struct {
 	Identity any
 	// Claims the caller set, for the caller claim; left out when empty
 	Caller map[string]string
+	// The typ header, such as TypeWAG; JWT when empty
+	Type string
+	// The nickname claim, a name to show, never to authorize by; left out when empty
+	Nickname string
 }
 
 // Token is an issued token.
@@ -163,8 +171,14 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 	if len(req.Caller) > 0 {
 		claims[i.callerClaim] = req.Caller
 	}
+	if req.Nickname != "" {
+		claims["nickname"] = req.Nickname
+	}
 	jt := jwt.NewWithClaims(key.alg.method, claims)
 	jt.Header["kid"] = key.ID()
+	if req.Type != "" {
+		jt.Header["typ"] = req.Type
+	}
 
 	raw, err := jt.SignedString(key.priv)
 	if err != nil {
