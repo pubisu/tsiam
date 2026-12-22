@@ -151,7 +151,7 @@ func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, R
 	var previous keySet
 	err = json.Unmarshal(old, &previous)
 	if err != nil {
-		return current, Result{ReplacedInvalid: true}, nil
+		return current, Result{ReplacedInvalid: true}, nil //nolint:nilerr // An unreadable JWKS is replaced, and ReplacedInvalid reports it
 	}
 
 	var res Result

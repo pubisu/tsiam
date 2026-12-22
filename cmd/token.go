@@ -165,7 +165,7 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 		}
 		switch {
 		case ctx.Err() != nil:
-			return nil
+			return nil //nolint:nilerr // Being stopped is a clean exit, whatever the last refresh did
 		case err != nil:
 			log.Warn("Failed to refresh the token", slog.Any("error", err))
 			if current == nil || !time.Now().Before(current.ExpiresAt) {

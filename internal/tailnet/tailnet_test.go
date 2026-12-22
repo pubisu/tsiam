@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
@@ -75,7 +76,7 @@ func TestClassify(t *testing.T) {
 		assert.NoError(t, b.Close())
 	})
 
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	assert.Equal(t, Conn{}, Classify(req), "requests without ConnContext are unknown")
 
 	req = req.WithContext(ConnContext(t.Context(), a))

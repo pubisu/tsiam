@@ -95,7 +95,7 @@ func prepareFileBucket(u *url.URL) error {
 		dir = strings.TrimPrefix(dir, "/")
 	}
 	if dir != "" {
-		err := os.MkdirAll(filepath.FromSlash(dir), 0o700)
+		err := os.MkdirAll(filepath.FromSlash(dir), 0o700) //nolint:gosec // The operator's configuration names the directory
 		if err != nil {
 			return fmt.Errorf("failed to create key directory: %w", err)
 		}

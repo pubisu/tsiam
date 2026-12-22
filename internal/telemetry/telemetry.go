@@ -81,7 +81,7 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 	if opts.JSON {
 		handler = slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})
 	} else {
-		handler = tint.NewHandler(w, &tint.Options{Level: level, TimeFormat: time.DateTime, NoColor: !isTerminal(w)})
+		handler = tint.NewTextHandler(w, &tint.Options{Level: level, TimeFormat: time.DateTime, NoColor: !isTerminal(w)})
 	}
 	if exporterEnabled("OTEL_LOGS_EXPORTER") {
 		exp, err := autoexport.NewLogExporter(ctx)

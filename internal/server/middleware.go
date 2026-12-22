@@ -126,7 +126,7 @@ func stripForwardedFor(next http.Handler) http.Handler {
 
 // Funnel requests can only read the public endpoints; everything else is a 404 that counts against the public rate limit
 func (s *Server) funnelGate(next http.Handler) http.Handler {
-	reject := s.publicLimit(http.HandlerFunc(http.NotFound))
+	reject := s.publicLimit(http.NotFoundHandler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.classify(r).Funnel {
 			next.ServeHTTP(w, r)
@@ -225,8 +225,8 @@ func (s *Server) rateLimit(limit int, window time.Duration) middleware {
 	if limit <= 0 {
 		return func(next http.Handler) http.Handler { return next }
 	}
-	return httprate.Limit(limit, window,
-		httprate.WithKeyFuncs(func(r *http.Request) (string, error) { return s.clientKey(r), nil }),
+	return httprate.LimitBy(limit, window,
+		func(r *http.Request) (string, error) { return s.clientKey(r), nil },
 		httprate.WithLimitHandler(func(w http.ResponseWriter, r *http.Request) { s.writeProblem(w, r, probRateLimited) }),
 	)
 }

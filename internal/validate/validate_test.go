@@ -12,7 +12,7 @@ func TestHasControlChars(t *testing.T) {
 		assert.False(t, HasControlChars(s), "%q", s)
 	}
 
-	dirty := []string{"a\nb", "tab\there", "nul\x00", "del\x7f", "zero​width", "bidi‮", "line sep", "para sep", "bad\xc3"}
+	dirty := []string{"a\nb", "tab\there", "nul\x00", "del\x7f", "zero\u200bwidth", "bidi\u202e", "line\u2028sep", "para\u2029sep", "bad\xc3"}
 	for _, s := range dirty {
 		assert.True(t, HasControlChars(s), "%q", s)
 	}

@@ -34,7 +34,7 @@ func TestParseGrant(t *testing.T) {
 		"control chars":   `{"subject":"a\u0000b"}`,
 		"invalid JSON":    `{`,
 		"empty":           ``,
-		"bidi in subject": `{"subject":"a‮b"}`,
+		"bidi in subject": `{"subject":"a\u202eb"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseGrant(tailcfg.RawMessage(raw))

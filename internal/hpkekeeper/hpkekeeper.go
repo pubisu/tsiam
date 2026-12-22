@@ -242,7 +242,7 @@ func (URLOpener) OpenKeeperURL(_ context.Context, u *url.URL) (*secrets.Keeper, 
 		if runtime.GOOS == "windows" {
 			path = strings.TrimPrefix(path, "/")
 		}
-		data, err := os.ReadFile(filepath.FromSlash(path))
+		data, err := os.ReadFile(filepath.FromSlash(path)) //nolint:gosec // The operator's configuration names the key file
 		if err != nil {
 			return nil, fmt.Errorf("hpkekeeper: failed to read key file: %w", err)
 		}

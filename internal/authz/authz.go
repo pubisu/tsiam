@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/peercap"
 
 	"github.com/pubisu/tsiam/internal/buildinfo"
 	"github.com/pubisu/tsiam/internal/config"
@@ -31,7 +32,7 @@ import (
 )
 
 // Capability is the name of tsiam grants in the Tailscale ACL policy.
-const Capability = tailcfg.PeerCapability(buildinfo.Capability)
+const Capability = peercap.Cap(buildinfo.Capability)
 
 // MaxSubjectLength is the longest subject a grant can set; Google Cloud limits google.subject to 127 bytes.
 const MaxSubjectLength = 127
