@@ -104,6 +104,8 @@ type Request struct {
 	Type string
 	// The nickname claim, a name to show, never to authorize by; left out when empty
 	Nickname string
+	// The scope claim, the scopes a WAG asserts, separated by spaces; left out when empty
+	Scope string
 }
 
 // Token is an issued token.
@@ -173,6 +175,9 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 	}
 	if req.Nickname != "" {
 		claims["nickname"] = req.Nickname
+	}
+	if req.Scope != "" {
+		claims["scope"] = req.Scope
 	}
 	jt := jwt.NewWithClaims(key.alg.method, claims)
 	jt.Header["kid"] = key.ID()

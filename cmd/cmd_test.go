@@ -538,9 +538,9 @@ func TestTokenCommand(t *testing.T) {
 	})
 	t.Run("wag", func(t *testing.T) {
 		gotReq = server.TokenRequest{}
-		_, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "https://auth.example.com", "--profile", "wag", "--nickname", "Researcher")
+		_, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "https://auth.example.com", "--profile", "wag", "--nickname", "Researcher", "--scope", "metrics:read logs:read")
 		require.NoError(t, err)
-		assert.Equal(t, server.TokenRequest{Audience: "https://auth.example.com", Profile: "wag", Nickname: "Researcher"}, gotReq)
+		assert.Equal(t, server.TokenRequest{Audience: "https://auth.example.com", Profile: "wag", Nickname: "Researcher", Scope: "metrics:read logs:read"}, gotReq)
 	})
 	t.Run("file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "aws.jwt")

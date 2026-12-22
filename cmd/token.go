@@ -41,6 +41,7 @@ type tokenOptions struct {
 	// wag for a workload authorization grant
 	Profile  string
 	Nickname string
+	Scope    string
 }
 
 func newTokenCommand() *cobra.Command {
@@ -54,13 +55,13 @@ Without --output, prints the token. With --output, writes it to a file only its 
 
 --claim adds a claim to the token's caller claim, as the node's grants allow; repeat it for more.
 
---profile wag asks for a workload authorization grant: a token an agent presents to an authorization server, its audience, for an access token of its own. --nickname gives it a name to show.
+--profile wag asks for a workload authorization grant: a token an agent presents to an authorization server, its audience, for an access token of its own. --nickname gives it a name to show, and --scope the scopes it asserts, as the node's grants allow. It lives five minutes at most.
 
 Every flag can also be set with an environment variable: --server is TSIAM_TOKEN_SERVER, --audience is TSIAM_TOKEN_AUDIENCE, and so on. TSIAM_TOKEN_CLAIM takes claims separated by spaces.`,
 		Example: `  tsiam token --server tsiam --audience sts.amazonaws.com
   tsiam token --server tsiam --audience api://AzureADTokenExchange --output /run/tsiam/azure.jwt --refresh
   tsiam token --server tsiam --audience https://api.example.com --claim agent=researcher --claim run=42
-  tsiam token --server tsiam --audience https://auth.example.com --profile wag --nickname Researcher --claim agent=0193e7a0`,
+  tsiam token --server tsiam --audience https://auth.example.com --profile wag --nickname Researcher --scope metrics:read --claim agent=0193e7a0`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			err := v.BindPFlags(cmd.Flags())
@@ -78,6 +79,7 @@ Every flag can also be set with an environment variable: --server is TSIAM_TOKEN
 				Claims:    v.GetStringSlice("claim"),
 				Profile:   v.GetString("profile"),
 				Nickname:  v.GetString("nickname"),
+				Scope:     v.GetString("scope"),
 			}
 			return runToken(cmd.Context(), opts, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
@@ -93,6 +95,7 @@ Every flag can also be set with an environment variable: --server is TSIAM_TOKEN
 	fs.StringArray("claim", nil, "a claim for the token's caller claim, as name=value; repeat for more")
 	fs.String("profile", "", "wag for a workload authorization grant (default: a token for any relying party)")
 	fs.String("nickname", "", "a wag token's name to show, at most 64 characters")
+	fs.String("scope", "", "the scopes a wag token asserts, separated by spaces, as the node's grants allow")
 	v.SetEnvPrefix("TSIAM_TOKEN")
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
 	v.AutomaticEnv()
@@ -126,6 +129,7 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 		Lifetime:  opts.Lifetime,
 		Profile:   opts.Profile,
 		Nickname:  opts.Nickname,
+		Scope:     opts.Scope,
 	}
 	for _, c := range opts.Claims {
 		name, value, ok := strings.Cut(c, "=")

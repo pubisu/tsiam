@@ -44,6 +44,8 @@ var (
 	probClaimNotGranted   = newProblem(http.StatusForbidden, "claim-not-granted", "The node's ACL grants don't allow a claim the request sets")
 	probInvalidProfile    = newProblem(http.StatusBadRequest, "invalid-profile", "The profile isn't one tsiam issues: leave it out, or ask for wag")
 	probInvalidNickname   = newProblem(http.StatusBadRequest, "invalid-nickname", "A nickname is for wag tokens, 1 to 64 characters without control characters")
+	probInvalidScope      = newProblem(http.StatusBadRequest, "invalid-scope", "A scope is for wag tokens: scope tokens separated by single spaces")
+	probScopeNotGranted   = newProblem(http.StatusForbidden, "scope-not-granted", "The node's ACL grants don't allow a scope the request asserts")
 	probUnstableSubject   = newProblem(http.StatusForbidden, "unstable-subject", "A wag token's subject must never name another agent, and issuer.subject is node_name, which a new node can take")
 	probRateLimited       = newProblem(http.StatusTooManyRequests, "rate-limited", "Too many requests; try again later")
 	probTrailingJSONValue = probInvalidRequest.withDetail("The body has data after the JSON object")

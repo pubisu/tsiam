@@ -8,6 +8,10 @@
 // add some of them to the subject:
 //
 //	{"audiences": ["https://api.example.com"], "subject": "agentd", "claims": ["agent", "run"], "subject_claims": ["agent"]}
+//
+// And the scopes a node may assert in a workload authorization grant's scope claim:
+//
+//	{"audiences": ["https://auth.example.com"], "scopes": ["metrics:read", "logs:read"]}
 package authz
 
 import (
@@ -42,6 +46,14 @@ const (
 	MaxClaimValueLength = 256
 )
 
+// Limits of the scopes a node asserts in a WAG's scope claim
+const (
+	// MaxScopes is the most scopes a grant can allow, and a request can assert.
+	MaxScopes = 32
+	// MaxScopeLength is the longest scope, in bytes.
+	MaxScopeLength = 128
+)
+
 var (
 	// ErrSubjectConflict means the grants that allow an audience set different subjects, or different subject claims.
 	ErrSubjectConflict = errors.New("grants that allow the audience set different subjects")
@@ -59,6 +71,40 @@ type Grant struct {
 	Claims []string `json:"claims,omitempty"`
 	// Claims added to sub, in this order, as ":name:value", when the request sets them
 	SubjectClaims []string `json:"subject_claims,omitempty"`
+	// Scopes a request may assert in a WAG's scope claim
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+// ValidScope reports whether s is an OAuth scope token (RFC 6749 §3.3), at most MaxScopeLength bytes: printable ASCII
+// without spaces, double quotes, or backslashes.
+func ValidScope(s string) bool {
+	if s == "" || len(s) > MaxScopeLength {
+		return false
+	}
+	for _, b := range []byte(s) {
+		if b <= ' ' || b > '~' || b == '"' || b == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// Scopes splits a scope claim's value into its scopes: one or more, separated by single spaces, each valid, none
+// repeated, at most MaxScopes.
+func Scopes(value string) ([]string, error) {
+	scopes := strings.Split(value, " ")
+	if len(scopes) > MaxScopes {
+		return nil, fmt.Errorf("a scope asserts at most %d scopes", MaxScopes)
+	}
+	for i, s := range scopes {
+		switch {
+		case !ValidScope(s):
+			return nil, fmt.Errorf("%q isn't a scope: 1 to %d printable characters, without spaces, '\"', or '\\', separated by single spaces", s, MaxScopeLength)
+		case slices.Contains(scopes[:i], s):
+			return nil, fmt.Errorf("the scope %q is repeated", s)
+		}
+	}
+	return scopes, nil
 }
 
 // ValidClaimName reports whether name can be a claim name: 1 to MaxClaimNameLength letters, digits, '_', '-', or '.'.
@@ -103,10 +149,17 @@ func ParseGrant(raw tailcfg.RawMessage) (Grant, error) {
 		return g, errors.New("grant subject has control characters")
 	case len(g.Claims) > MaxClaims:
 		return g, fmt.Errorf("grant allows more than %d claims", MaxClaims)
+	case len(g.Scopes) > MaxScopes:
+		return g, fmt.Errorf("grant allows more than %d scopes", MaxScopes)
 	}
 	for _, name := range g.Claims {
 		if !ValidClaimName(name) {
 			return g, fmt.Errorf("grant claim %q isn't a valid claim name", name)
+		}
+	}
+	for _, scope := range g.Scopes {
+		if !ValidScope(scope) {
+			return g, fmt.Errorf("grant scope %q isn't a valid scope", scope)
 		}
 	}
 	for i, name := range g.SubjectClaims {
@@ -128,6 +181,8 @@ type Decision struct {
 	Subjects []string
 	// Claims a request may set, sorted: those the grants that allow the audience list
 	Claims []string
+	// Scopes a request may assert, sorted: those the grants that allow the audience list
+	Scopes []string
 	// Distinct lists of subject claims from the grants that allow the audience
 	SubjectClaims [][]string
 	// Grants that couldn't be parsed and were skipped
@@ -161,6 +216,11 @@ func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) De
 				d.Claims = append(d.Claims, name)
 			}
 		}
+		for _, scope := range g.Scopes {
+			if !slices.Contains(d.Scopes, scope) {
+				d.Scopes = append(d.Scopes, scope)
+			}
+		}
 		same := func(s []string) bool { return slices.Equal(s, g.SubjectClaims) }
 		if !slices.ContainsFunc(d.SubjectClaims, same) {
 			d.SubjectClaims = append(d.SubjectClaims, g.SubjectClaims)
@@ -168,6 +228,7 @@ func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) De
 	}
 	slices.Sort(d.Subjects)
 	slices.Sort(d.Claims)
+	slices.Sort(d.Scopes)
 	return d
 }
 

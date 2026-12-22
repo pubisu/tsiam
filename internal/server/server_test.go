@@ -294,7 +294,7 @@ func TestTokenRequestBody(t *testing.T) {
 		{"text", `{"audience":"sts.amazonaws.com"}`, map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType, "unsupported-media-type"},
 		{"empty", "", jsonHeaders, http.StatusBadRequest, "invalid-request"},
 		{"not JSON", "nope", jsonHeaders, http.StatusBadRequest, "invalid-request"},
-		{"unknown field", `{"audience":"sts.amazonaws.com","scope":"x"}`, jsonHeaders, http.StatusBadRequest, "invalid-request"},
+		{"unknown field", `{"audience":"sts.amazonaws.com","role":"x"}`, jsonHeaders, http.StatusBadRequest, "invalid-request"},
 		{"trailing data", `{"audience":"sts.amazonaws.com"}{}`, jsonHeaders, http.StatusBadRequest, "invalid-request"},
 		{"missing audience", `{}`, jsonHeaders, http.StatusBadRequest, "missing-audience"},
 		{"long audience", `{"audience":"` + strings.Repeat("a", config.MaxAudienceLength+1) + `"}`, jsonHeaders, http.StatusBadRequest, "invalid-audience"},
@@ -546,7 +546,7 @@ func TestTokenClaims(t *testing.T) {
 
 // A WAG for an agent: the typ header says what it is, sub names the agent for good, and the nickname is for showing
 func TestTokenWAG(t *testing.T) {
-	const grant = `{"audiences":["https://api.example.com"],"subject":"agentd","claims":["agent_id"],"subject_claims":["agent_id"]}`
+	const grant = `{"audiences":["https://api.example.com"],"subject":"agentd","claims":["agent_id"],"subject_claims":["agent_id"],"scopes":["metrics:read","logs:read"]}`
 	harness := func(t *testing.T, subject string) *harness {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = subject })
 		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"]}`)
@@ -585,6 +585,28 @@ func TestTokenWAG(t *testing.T) {
 		resp, _ := verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag"))
 		assert.Equal(t, "oauth-wag+jwt", header(t, resp.Token)["typ"])
 		assert.Equal(t, "invalid-request", problemType(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag&nickname=x")))
+		_, claims := verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag&scope=logs%3Aread"))
+		assert.Equal(t, "logs:read", claims["scope"])
+	})
+	t.Run("scope", func(t *testing.T) {
+		h := harness(t, config.SubjectGrant)
+		resp, claims := verify(t, h.token(`{"audience":"https://api.example.com","profile":"wag","scope":"metrics:read logs:read"}`))
+		assert.Equal(t, "metrics:read logs:read", claims["scope"], "as the request asserted it")
+		assert.Equal(t, "metrics:read logs:read", resp.Scope)
+		_, claims = verify(t, h.token(`{"audience":"https://api.example.com","profile":"wag"}`))
+		assert.NotContains(t, claims, "scope")
+	})
+	t.Run("lives five minutes at most", func(t *testing.T) {
+		h := newHarness(t, func(c *config.Config) { c.Issuer.TTL = time.Hour })
+		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"]}`)
+		life := func(body string) time.Duration {
+			resp, _ := verify(t, h.token(body))
+			return resp.ExpiresAt.Sub(resp.IssuedAt)
+		}
+		assert.Equal(t, MaxWAGLifetime, life(`{"audience":"https://api.example.com","profile":"wag"}`))
+		assert.Equal(t, MaxWAGLifetime, life(`{"audience":"https://api.example.com","profile":"wag","lifetime_seconds":3600}`))
+		assert.Equal(t, 2*time.Minute, life(`{"audience":"https://api.example.com","profile":"wag","lifetime_seconds":120}`), "shorter, as asked")
+		assert.Equal(t, time.Hour, life(`{"audience":"https://api.example.com"}`), "other tokens live issuer.ttl")
 	})
 	for name, tt := range map[string]struct {
 		subject string
@@ -600,6 +622,10 @@ func TestTokenWAG(t *testing.T) {
 		"subject from a node name":  {config.SubjectNodeName, `{"audience":"https://api.example.com","profile":"wag"}`, http.StatusForbidden, "unstable-subject"},
 		"audience not configured":   {config.SubjectGrant, `{"audience":"https://other.example.com","profile":"wag"}`, http.StatusForbidden, "audience-not-configured"},
 		"nickname of 64 characters": {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","nickname":"` + strings.Repeat("é", MaxNicknameLength) + `"}`, http.StatusOK, ""},
+		"scope without the profile": {config.SubjectGrant, `{"audience":"https://api.example.com","scope":"metrics:read"}`, http.StatusBadRequest, "invalid-scope"},
+		"scope with two spaces":     {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","scope":"metrics:read  logs:read"}`, http.StatusBadRequest, "invalid-scope"},
+		"scope with a quote":        {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","scope":"a\"b"}`, http.StatusBadRequest, "invalid-scope"},
+		"scope not granted":         {config.SubjectGrant, `{"audience":"https://api.example.com","profile":"wag","scope":"metrics:read admin"}`, http.StatusForbidden, "scope-not-granted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := harness(t, tt.subject).token(tt.body)

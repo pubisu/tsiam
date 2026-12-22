@@ -109,7 +109,7 @@ A node gets a token only if both are true:
 1. The audience is in `issuer.audiences`.
 2. One of the node's grants for the `github.com/pubisu/tsiam` app capability lists the audience. With `issuer.require_grant: false`, nodes without any such grant can request every audience in `issuer.audiences`.
 
-A grant is an object with `audiences` and, optionally, `subject`, `claims`, and `subject_claims`. Grants with other fields are skipped and logged.
+A grant is an object with `audiences` and, optionally, `subject`, `claims`, `subject_claims`, and `scopes`, for [workload authorization grants](#workload-authorization-grants). Grants with other fields are skipped and logged.
 
 With `issuer.subject: grant`, the `sub` claim is the `subject` of the grants that allow the audience. That way, a group of nodes can share one identity at the relying party. If those grants set different subjects, the request is refused. Without a subject, `sub` is the node ID.
 
@@ -179,6 +179,7 @@ The request has these fields. Only `audience` is required:
 | `claims` | An object of string claims for the `caller` claim, as the node's grants allow; the response repeats them |
 | `profile` | `wag` for a [workload authorization grant](#workload-authorization-grants); the response repeats it |
 | `nickname` | A `wag` token's name to show, at most 64 characters |
+| `scope` | The scopes a `wag` token asserts, separated by single spaces, as the node's grants allow; the response repeats it |
 
 `tsiam token` sets claims with `--claim name=value`, once for each.
 
@@ -241,7 +242,7 @@ A token never outlives the Tailscale key of the node it was issued to.
 
 A workload authorization grant, or WAG ([draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/draft-carleton-workload-authz-grant/)), is a token an agent presents to a service's authorization server, for an access token of its own: the service knows which agent calls, gives it only what that agent may have, and can cut one agent off without the others. tsiam is then the agents' Workload Identity Provider. The draft is an individual one, and may change.
 
-Ask for one with `"profile": "wag"`, its audience the authorization server's issuer: an `https://` URL without credentials, a query, or a fragment, granted as any audience is. tsiam signs the same token as for any relying party, with the typ header `oauth-wag+jwt`, which an authorization server requires, and which a relying party that expects an ID token refuses, so the one token can't serve as the other. A `nickname` names the agent for people to read; the draft forbids authorizing by it.
+Ask for one with `"profile": "wag"`, its audience the authorization server's issuer: an `https://` URL without credentials, a query, or a fragment, granted as any audience is. tsiam signs the same token as for any relying party, with the typ header `oauth-wag+jwt`, which an authorization server requires, and which a relying party that expects an ID token refuses, so the one token can't serve as the other. A `nickname` names the agent for people to read; the draft forbids authorizing by it. A WAG lives five minutes at most, whatever `issuer.ttl` is, or less if the request asks: the draft wants grants short-lived, and an authorization server may give access tokens as long.
 
 ```jsonc
 // header: {"alg": "RS256", "kid": "...", "typ": "oauth-wag+jwt"}
@@ -251,9 +252,10 @@ Ask for one with `"profile": "wag"`, its audience the authorization server's iss
   "aud": "https://auth.example.com", // the authorization server's issuer
   "iat": 1797422400,
   "nbf": 1797422400,
-  "exp": 1797422700,                 // keep issuer.ttl short: the access token follows it
+  "exp": 1797422700,                 // five minutes at most
   "jti": "Yb3h0Ry1oQ...",
   "nickname": "Researcher",
+  "scope": "metrics:read",           // as the grants allow
   "tailscale": { "...": "..." },     // as for any token
   "caller": { "agent_id": "0193e7a0" }
 }
@@ -270,6 +272,20 @@ An authorization server takes a subject it hasn't seen as a new agent, and one i
 }]
 ```
 
+A WAG can assert what the agent may do, in its `scope` claim: scopes separated by single spaces, which the authorization server weighs under its own policy, and may cut down. They're the caller's word, as claims are, so a grant's `scopes` lists those the node may assert, and a request with another is refused (`scope-not-granted`):
+
+```json
+"github.com/pubisu/tsiam": [{
+  "audiences": ["https://auth.example.com"],
+  "subject": "agentd",
+  "claims": ["agent_id", "agent"],
+  "subject_claims": ["agent_id"],
+  "scopes": ["metrics:read", "logs:read"]
+}]
+```
+
+A grant allows at most 32 scopes, and a request asserts at most 32, each 1 to 128 printable characters without spaces, `"`, or `\`, as OAuth's scope tokens are.
+
 The agent then sends the WAG to the authorization server's token endpoint, as RFC 7523's jwt-bearer grant:
 
 ```sh
@@ -279,7 +295,7 @@ curl -fsS https://auth.example.com/token \
   -d resource=https://mcp.example.com
 ```
 
-The authorization server trusts tsiam as a Workload Identity Provider: its administrator registers `issuer.url`, and the server finds the keys in the discovery document's `jwks_uri`, so publish them or use Funnel, as for any relying party; a server that takes a JWK Set pasted in takes the output of `tsiam jwks`. The draft leaves open whether a server refuses a `jti` it has seen, and the grant is a bearer token: keep `issuer.ttl` short, five minutes by default, and ask for a new WAG for each exchange.
+The authorization server trusts tsiam as a Workload Identity Provider: its administrator registers `issuer.url`, and the server finds the keys in the discovery document's `jwks_uri`, so publish them or use Funnel, as for any relying party; a server that takes a JWK Set pasted in takes the output of `tsiam jwks`. The draft leaves open whether a server refuses a `jti` it has seen, and the grant is a bearer token: it lives five minutes at most, and an agent asks for a new one for each exchange.
 
 ### Errors
 
@@ -290,6 +306,7 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`
 | 400 | `invalid-request`, `missing-audience`, `invalid-audience` | The body isn't a valid token request, or a `wag` token's audience isn't an `https://` issuer URL |
 | 400 | `invalid-profile` | The profile isn't `wag` |
 | 400 | `invalid-nickname` | A nickname without the `wag` profile, longer than 64 characters, or with control characters |
+| 400 | `invalid-scope` | A scope without the `wag` profile, or one that isn't scope tokens separated by single spaces |
 | 400 | `unknown-algorithm` | No key for the requested algorithm |
 | 400 | `invalid-lifetime` | `lifetime_seconds` isn't a whole number of seconds, at least 60 |
 | 400 | `missing-request-header` | A GET request doesn't have `Tsiam-Request: true` |
@@ -302,6 +319,7 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`
 | 403 | `ambiguous-subject` | The grants that allow the audience set different subjects, or subject claims |
 | 403 | `claim-not-granted` | The node's grants for the audience don't allow a claim the request sets |
 | 403 | `unstable-subject` | A `wag` token, with `issuer.subject: node_name`, which a new node can take |
+| 403 | `scope-not-granted` | The node's grants for the audience don't allow a scope the request asserts |
 | 405 | `method-not-allowed` | A HEAD request to the token endpoint |
 | 413, 415 | `body-too-large`, `unsupported-media-type` | The body is over 8 KiB, or isn't JSON |
 | 429 | `rate-limited` | The node made more than `issuer.rate_limit` requests in a minute |

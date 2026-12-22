@@ -49,6 +49,9 @@ type Request struct {
 	// A WAG's nickname, a name to show, never to authorize by: at most 64
 	// characters
 	Nickname string `json:"nickname,omitempty"`
+	// A WAG's scope claim: the scopes it asserts, separated by single
+	// spaces, which the node's grants must allow
+	Scope string `json:"scope,omitempty"`
 }
 
 // ProfileWAG asks for a workload authorization grant
@@ -56,7 +59,7 @@ type Request struct {
 // an agent presents to an authorization server, its audience, for an access
 // token of its own, with the jwt-bearer grant (RFC 7523). Its subject names
 // the agent for good, so the server must say who: a node ID, or a grant's
-// subject, with its subject claims.
+// subject, with its subject claims. It lives five minutes at most.
 const ProfileWAG = "wag"
 
 // Token is a token the server issued.
@@ -71,6 +74,8 @@ type Token struct {
 	Claims map[string]string `json:"claims,omitempty"`
 	// The profile the request asked for
 	Profile string `json:"profile,omitempty"`
+	// The token's scope claim, as the request asserted it
+	Scope string `json:"scope,omitempty"`
 }
 
 // Error is a refusal the server explained with RFC 9457 problem details.

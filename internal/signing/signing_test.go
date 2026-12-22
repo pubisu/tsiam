@@ -294,16 +294,18 @@ func TestIssueTypeAndNickname(t *testing.T) {
 		require.NoError(t, err)
 		return parsed
 	}
-	wag := parse(Request{Subject: "s", Audience: "https://as.example.com", Lifetime: time.Minute, Type: TypeWAG, Nickname: "Researcher"})
+	wag := parse(Request{Subject: "s", Audience: "https://as.example.com", Lifetime: time.Minute, Type: TypeWAG, Nickname: "Researcher", Scope: "metrics:read logs:read"})
 	assert.Equal(t, "oauth-wag+jwt", wag.Header["typ"])
 	claims, ok := wag.Claims.(jwt.MapClaims)
 	require.True(t, ok)
 	assert.Equal(t, "Researcher", claims["nickname"])
+	assert.Equal(t, "metrics:read logs:read", claims["scope"])
 	plain := parse(Request{Subject: "s", Audience: "a", Lifetime: time.Minute})
 	assert.Equal(t, "JWT", plain.Header["typ"])
 	claims, ok = plain.Claims.(jwt.MapClaims)
 	require.True(t, ok)
 	assert.NotContains(t, claims, "nickname")
+	assert.NotContains(t, claims, "scope")
 }
 
 func TestIssueErrors(t *testing.T) {

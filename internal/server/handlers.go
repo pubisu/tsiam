@@ -39,6 +39,10 @@ const ProfileWAG = "wag"
 // MaxNicknameLength is the longest nickname of a WAG, in characters, as the draft recommends.
 const MaxNicknameLength = 64
 
+// MaxWAGLifetime is the longest a WAG lives, whatever issuer.ttl is: the draft asks for short-lived grants, since an
+// authorization server may give access tokens as long-lived, and five minutes is its examples' lifetime.
+const MaxWAGLifetime = 5 * time.Minute
+
 // TokenRequest is a token request: the JSON body of a POST, or the query parameters of a GET.
 type TokenRequest struct {
 	Audience string `json:"audience"`
@@ -52,10 +56,12 @@ type TokenRequest struct {
 	Profile string `json:"profile,omitempty"`
 	// A WAG's nickname claim: a name to show, never to authorize by; POST only
 	Nickname string `json:"nickname,omitempty"`
+	// A WAG's scope claim: the scopes it asserts, separated by single spaces, which the node's grants must allow
+	Scope string `json:"scope,omitempty"`
 }
 
 // Query parameters of a GET token request
-var tokenQueryParams = []string{"audience", "algorithm", "lifetime_seconds", "profile"}
+var tokenQueryParams = []string{"audience", "algorithm", "lifetime_seconds", "profile", "scope"}
 
 // TokenResponse is the body of a successful token response.
 type TokenResponse struct {
@@ -69,6 +75,8 @@ type TokenResponse struct {
 	Claims map[string]string `json:"claims,omitempty"`
 	// The profile, as the request asked for it
 	Profile string `json:"profile,omitempty"`
+	// The scope claim, as the request asserted it
+	Scope string `json:"scope,omitempty"`
 }
 
 // Value of the identity claim
@@ -163,6 +171,21 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 			return
 		}
 	}
+	// The scopes a WAG asserts are the caller's word, which the node's grants allow, as claims are
+	if req.Scope != "" {
+		scopes, err := authz.Scopes(req.Scope)
+		if err != nil {
+			s.writeProblem(w, r, probInvalidScope.withDetail(err.Error()))
+			return
+		}
+		for _, scope := range scopes {
+			if !slices.Contains(decision.Scopes, scope) {
+				log.WarnContext(ctx, "Node's ACL grants don't allow a scope", slog.String("scope", scope))
+				s.writeProblem(w, r, probScopeNotGranted.withDetail("The grants don't allow the scope "+strconv.Quote(scope)))
+				return
+			}
+		}
+	}
 	subject, err := authz.Subject(s.cfg.Issuer.Subject, id.NodeID, id.Name, decision.Subjects)
 	if err != nil {
 		log.WarnContext(ctx, "ACL grants for the audience set different subjects", slog.Any("subjects", decision.Subjects))
@@ -199,6 +222,10 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 	if !id.KeyExpiry.IsZero() {
 		lifetime = min(lifetime, id.KeyExpiry.Sub(now))
 	}
+	// A WAG lives briefly, whatever issuer.ttl is
+	if req.Profile == ProfileWAG {
+		lifetime = min(lifetime, MaxWAGLifetime)
+	}
 
 	tok, err := s.issuer.Issue(signing.Request{
 		Algorithm: req.Algorithm,
@@ -209,6 +236,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		Caller:    req.Claims,
 		Type:      typ,
 		Nickname:  req.Nickname,
+		Scope:     req.Scope,
 	})
 	switch {
 	case errors.Is(err, signing.ErrUnknownAlgorithm):
@@ -239,6 +267,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		ExpiresAt: tok.ExpiresAt,
 		Claims:    req.Claims,
 		Profile:   req.Profile,
+		Scope:     req.Scope,
 	})
 }
 
@@ -281,7 +310,7 @@ func decodeTokenQuery(rawQuery string) (TokenRequest, *problem) {
 		}
 	}
 
-	req := TokenRequest{Audience: q.Get("audience"), Algorithm: q.Get("algorithm"), Profile: q.Get("profile")}
+	req := TokenRequest{Audience: q.Get("audience"), Algorithm: q.Get("algorithm"), Profile: q.Get("profile"), Scope: q.Get("scope")}
 	if v := q.Get("lifetime_seconds"); v != "" {
 		req.LifetimeSeconds, err = strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -311,9 +340,19 @@ func checkTokenRequest(req TokenRequest) *problem {
 	case req.Profile == ProfileWAG && !isIssuerURL(req.Audience):
 		p := probInvalidAudience.withDetail("A wag token's audience is an authorization server's issuer: an https:// URL without credentials, a query, or a fragment")
 		return &p
+	case req.Scope != "" && req.Profile != ProfileWAG:
+		p := probInvalidScope.withDetail("Only a wag token has a scope")
+		return &p
 	case len(req.Claims) > authz.MaxClaims:
 		p := probInvalidClaims.withDetail(fmt.Sprintf("A request can set at most %d claims", authz.MaxClaims))
 		return &p
+	}
+	if req.Scope != "" {
+		_, err := authz.Scopes(req.Scope)
+		if err != nil {
+			p := probInvalidScope.withDetail(err.Error())
+			return &p
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(req.Claims)) {
 		value := req.Claims[name]

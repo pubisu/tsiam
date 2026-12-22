@@ -65,6 +65,46 @@ func TestParseGrantClaims(t *testing.T) {
 	}
 }
 
+func TestParseGrantScopes(t *testing.T) {
+	g, err := ParseGrant(`{"audiences":["https://auth.example.com"],"scopes":["metrics:read","logs:read"]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"metrics:read", "logs:read"}, g.Scopes)
+	many := `"s0"` + strings.Repeat(`,"s"`, MaxScopes)
+	for name, raw := range map[string]string{
+		"a space":   `{"audiences":["a"],"scopes":["a b"]}`,
+		"empty":     `{"audiences":["a"],"scopes":[""]}`,
+		"a quote":   `{"audiences":["a"],"scopes":["a\"b"]}`,
+		"too long":  `{"audiences":["a"],"scopes":["` + strings.Repeat("s", MaxScopeLength+1) + `"]}`,
+		"too many":  `{"audiences":["a"],"scopes":[` + many + `]}`,
+		"not lists": `{"audiences":["a"],"scopes":"read"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseGrant(tailcfg.RawMessage(raw))
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestScopes(t *testing.T) {
+	scopes, err := Scopes("metrics:read logs:read")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"metrics:read", "logs:read"}, scopes)
+	for _, value := range []string{"", " read", "read ", "a  b", "a b a", "a\tb", `a"b`, `a\b`, "é", strings.TrimSuffix(strings.Repeat("s ", MaxScopes+1), " ")} {
+		_, err := Scopes(value)
+		assert.Error(t, err, value)
+	}
+}
+
+func TestAuthorizeScopes(t *testing.T) {
+	d := Authorize(tailcfg.PeerCapMap{Capability: []tailcfg.RawMessage{
+		`{"audiences":["https://auth.example.com"],"scopes":["metrics:read","logs:read"]}`,
+		`{"audiences":["https://auth.example.com"],"scopes":["logs:read","admin"]}`,
+		`{"audiences":["https://other.example.com"],"scopes":["other"]}`,
+	}}, "https://auth.example.com", true)
+	assert.True(t, d.Allowed)
+	assert.Equal(t, []string{"admin", "logs:read", "metrics:read"}, d.Scopes, "the grants' scopes for the audience, each once, sorted")
+}
+
 func TestValidClaimName(t *testing.T) {
 	for _, name := range []string{"agent", "AGENT", "run_id", "agent-version", "a.b", "0"} {
 		assert.True(t, ValidClaimName(name), name)

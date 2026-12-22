@@ -71,7 +71,7 @@ func startServer(t *testing.T) *httptest.Server {
 				IP4:    "100.64.1.2",
 				Tags:   []string{"tag:agentd"},
 				CapMap: tailcfg.PeerCapMap{buildinfo.Capability: []tailcfg.RawMessage{
-					`{"audiences":["` + audience + `"],"claims":["agent","run"],"subject_claims":["agent"]}`,
+					`{"audiences":["` + audience + `"],"claims":["agent","run"],"subject_claims":["agent"],"scopes":["inference"]}`,
 				}},
 			}, nil
 		},
@@ -142,7 +142,7 @@ func TestClaimsFromServer(t *testing.T) {
 	assert.Equal(t, "claim-not-granted", refused.Type)
 }
 
-// A WAG: the profile and the nickname reach the server, and the token is typed as one
+// A WAG: the profile, the nickname, and the scope reach the server, and the token is typed as one
 func TestWAGFromServer(t *testing.T) {
 	ts := startServer(t)
 	c := &client.Client{Server: ts.URL, HTTP: ts.Client()}
@@ -150,6 +150,7 @@ func TestWAGFromServer(t *testing.T) {
 		Audience: audience,
 		Profile:  client.ProfileWAG,
 		Nickname: "Researcher",
+		Scope:    "inference",
 		Claims:   map[string]string{"agent": "0193e7a0"},
 	})
 	require.NoError(t, err)
@@ -160,6 +161,9 @@ func TestWAGFromServer(t *testing.T) {
 	assert.Equal(t, "oauth-wag+jwt", parsed.Header["typ"])
 	assert.Equal(t, "nAGENTD:agent:0193e7a0", claims["sub"])
 	assert.Equal(t, "Researcher", claims["nickname"])
+	assert.Equal(t, "inference", claims["scope"])
+	assert.Equal(t, "inference", tok.Scope)
+	assert.Equal(t, 5*time.Minute, tok.ExpiresAt.Sub(tok.IssuedAt))
 	_, err = c.Token(t.Context(), client.Request{Audience: audience, Nickname: "Researcher"})
 	var refused *client.Error
 	require.ErrorAs(t, err, &refused)
