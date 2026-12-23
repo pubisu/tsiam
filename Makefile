@@ -1,4 +1,8 @@
 VERSION ?= dev
+# Go Cryptographic Module v1.26.0, CMVP certificate #5581: builds use it in FIPS 140-3 mode by default.
+# The Dockerfile sets the same version.
+GOFIPS140 ?= v1.26.0-cd900eea
+export GOFIPS140
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 LDFLAGS := -s -w \
 	-X github.com/pubisu/tsiam/internal/buildinfo.Version=$(VERSION) \

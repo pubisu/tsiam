@@ -1,7 +1,10 @@
 // Package buildinfo describes the running binary.
 package buildinfo
 
-import "fmt"
+import (
+	"crypto/fips140"
+	"fmt"
+)
 
 const (
 	// AppName is the name of the application.
@@ -18,6 +21,15 @@ var (
 	BuildDate = ""
 )
 
+// FIPS140 returns the version of the Go Cryptographic Module in use, or "off" outside FIPS 140-3 mode.
+// It's "latest" for the toolchain's own copy, which isn't a validated module.
+func FIPS140() string {
+	if !fips140.Enabled() {
+		return "off"
+	}
+	return fips140.Version()
+}
+
 // String returns a one-line description of the build.
 func String() string {
 	s := AppName + " " + Version
@@ -27,5 +39,5 @@ func String() string {
 	case Commit != "":
 		s += fmt.Sprintf(" (commit %s)", Commit)
 	}
-	return s
+	return s + ", FIPS 140-3 module: " + FIPS140()
 }
