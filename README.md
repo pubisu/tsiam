@@ -9,8 +9,8 @@ tsiam gives every node in a [Tailscale](https://tailscale.com) tailnet an identi
 3. tsiam asks Tailscale who the caller is. It checks that the node is in the same tailnet and that its key hasn't expired, and that the audience is in tsiam's configuration and in the node's grants in the Tailscale ACL policy.
 4. tsiam returns a JWT, signed with RS256 by default, that names the node.
 5. The relying party verifies the token with the public keys in tsiam's JWKS. It finds them in one of three ways:
-   - **Published to a bucket:** tsiam writes the discovery document and JWKS to S3, Google Cloud Storage, Azure Blob Storage, or a directory, for a static host to serve at `issuer.url`.
-   - **Tailscale Funnel:** tsiam serves them from its own node on the internet. The token endpoint is never reachable through Funnel.
+   - **Published to a bucket (recommended):** tsiam writes the discovery document and JWKS to [Cloudflare R2](#cloudflare-r2), S3, Google Cloud Storage, Azure Blob Storage, or a directory, for a static host to serve at `issuer.url`. Relying parties never connect to tsiam.
+   - **Tailscale Funnel:** tsiam serves them from its own node on the internet, which [exposes it to denial-of-service attacks](#tailscale-funnel). The token endpoint is never reachable through Funnel.
    - **Uploaded:** `tsiam jwks` prints the key set to upload to Google Cloud, OpenAI, or Anthropic.
 
 ## Quick start
@@ -336,14 +336,15 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`
 
 ## Making the keys available
 
-Relying parties outside the tailnet need the discovery document and JWKS. Choose one of these:
+Relying parties outside the tailnet need the discovery document and JWKS. Publish them to a bucket if you can: tsiam then stays reachable only from the tailnet, and a flood of requests hits the static host instead of the node that issues tokens.
 
-### Publish to a bucket
+### Publish to a bucket (recommended)
 
 Set `issuer.url` to the public HTTPS URL of a static host, and `publish.bucket` to the bucket it serves. At every start, tsiam writes `.well-known/openid-configuration` and `.well-known/jwks.json` to the bucket, under the issuer URL's path. Change that with `publish.prefix`.
 
 | Host | `issuer.url` | `publish.bucket` |
 | --- | --- | --- |
+| [Cloudflare R2](#cloudflare-r2) (recommended) | `https://oidc.example.com` | `s3://BUCKET?endpoint=https://ACCOUNT_ID.r2.cloudflarestorage.com&region=auto`, with the checksum options below |
 | Amazon S3 with CloudFront | `https://oidc.example.com` | `s3://BUCKET?region=REGION` |
 | Amazon S3, public objects | `https://BUCKET.s3.REGION.amazonaws.com` | `s3://BUCKET?region=REGION` |
 | Google Cloud Storage | `https://storage.googleapis.com/BUCKET` | `gs://BUCKET`, with `publish.prefix: /` |
@@ -354,9 +355,31 @@ The host must serve the files over HTTPS with a certificate from a public certif
 
 When the keys change, the published JWKS keeps the earlier public keys for one token lifetime, so tokens signed just before a restart still verify.
 
+#### Cloudflare R2
+
+[R2](https://developers.cloudflare.com/r2/) behind your own domain on Cloudflare is the recommended host: Cloudflare's [DDoS protection](https://developers.cloudflare.com/ddos-protection/about/) is unmetered on every plan, and R2 [doesn't charge for egress](https://developers.cloudflare.com/r2/pricing/).
+
+1. Create a bucket, and connect a [custom domain](https://developers.cloudflare.com/r2/buckets/public-buckets/#custom-domains) to it. Don't use its `r2.dev` address: it's rate-limited, and has no cache.
+2. Create an [R2 API token](https://developers.cloudflare.com/r2/api/tokens/) with the **Object Read & Write** permission, for that bucket only. Pass its keys to tsiam as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+3. Configure tsiam. The checksum options leave out S3 headers that R2 doesn't document support for:
+
+   ```yaml
+   issuer:
+     url: https://oidc.example.com
+   publish:
+     bucket: s3://BUCKET?endpoint=https://ACCOUNT_ID.r2.cloudflarestorage.com&region=auto&request_checksum_calculation=when_required&response_checksum_validation=when_required
+   ```
+
+4. Add a [cache rule](https://developers.cloudflare.com/cache/how-to/cache-rules/) that makes `/.well-known/*` on that domain eligible for cache, because Cloudflare [doesn't cache JSON by default](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/#default-cached-file-extensions). Keep its edge TTL on the `Cache-Control` header: tsiam sets one minute for the JWKS, so that relying parties soon see new keys.
+5. Leave [Bot Fight Mode](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) off for the domain. It can challenge the relying parties' requests, and can't be skipped for some paths only.
+
 ### Tailscale Funnel
 
 Set `tailscale.funnel: true`, and leave `issuer.url` empty. The discovery document and JWKS are then public at `https://tsiam.example.ts.net`. Funnel must be [enabled for the node](https://tailscale.com/kb/1223/funnel) in the ACL policy.
+
+**Funnel exposes tsiam to denial-of-service attacks**, so prefer a bucket in production. Tailscale's relays hide the node's IP address, but they pass every connection on to tsiam, in the same process that issues tokens. tsiam allows each client address 10 requests a second, and can only refuse the rest after a TLS handshake. That stops a single noisy client, but not a flood from many addresses, which slows down token requests from the tailnet too. Funnel's bandwidth is also [limited, and can't be raised](https://tailscale.com/docs/features/tailscale-funnel#requirements-and-limitations).
+
+Moving from Funnel to a bucket later changes the issuer URL, and so the `iss` claim: every relying party then has to be set up again.
 
 ### Upload the keys
 
