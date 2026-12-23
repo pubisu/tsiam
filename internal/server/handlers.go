@@ -212,7 +212,8 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 	// A request can ask for a shorter lifetime, and tokens don't outlive the node's key
 	lifetime := s.cfg.Issuer.TTL
 	if req.LifetimeSeconds > 0 {
-		lifetime = min(lifetime, time.Duration(req.LifetimeSeconds)*time.Second)
+		// Compared in seconds, because a huge number of them overflows a time.Duration
+		lifetime = time.Duration(min(req.LifetimeSeconds, int64(lifetime/time.Second))) * time.Second
 	}
 	if !id.KeyExpiry.IsZero() {
 		lifetime = min(lifetime, id.KeyExpiry.Sub(now))

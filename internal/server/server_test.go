@@ -385,6 +385,9 @@ func TestTokenLifetime(t *testing.T) {
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":60}`:   time.Minute,
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":299}`:  299 * time.Second,
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":3600}`: 5 * time.Minute,
+		// Too many seconds for a time.Duration
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":9223372037}`:          5 * time.Minute,
+		`{"audience":"sts.amazonaws.com","lifetime_seconds":9223372036854775807}`: 5 * time.Minute,
 	} {
 		resp, claims := verify(t, h.token(body))
 		assert.Equal(t, testNow.Add(want), resp.ExpiresAt, body)
