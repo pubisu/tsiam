@@ -47,22 +47,9 @@ func Open(ctx context.Context, bucketURL string, prefix string) (*Publisher, err
 		return nil, fmt.Errorf("invalid publish bucket URL: %w", err)
 	}
 	if u.Scheme == "file" {
-		// The files are public, so the directory is readable by everyone
-		dir := u.Path
-		if runtime.GOOS == "windows" {
-			dir = strings.TrimPrefix(dir, "/")
-		}
-		if dir != "" {
-			err = os.MkdirAll(filepath.FromSlash(dir), 0o755) //nolint:gosec // Public files
-			if err != nil {
-				return nil, fmt.Errorf("failed to create the publish directory: %w", err)
-			}
-		}
-		// The sidecar metadata files would be served too
-		q := u.Query()
-		if !q.Has("metadata") {
-			q.Set("metadata", "skip")
-			u.RawQuery = q.Encode()
+		err = prepareFileBucket(u)
+		if err != nil {
+			return nil, err
 		}
 	}
 	bucket, err := blob.OpenBucket(ctx, u.String())
@@ -70,6 +57,32 @@ func Open(ctx context.Context, bucketURL string, prefix string) (*Publisher, err
 		return nil, fmt.Errorf("failed to open publish bucket: %w", err)
 	}
 	return &Publisher{bucket: bucket, prefix: prefix}, nil
+}
+
+func prepareFileBucket(u *url.URL) error {
+	// The files are public, so the directory is readable by everyone
+	dir := u.Path
+	if runtime.GOOS == "windows" {
+		dir = strings.TrimPrefix(dir, "/")
+	}
+	if dir != "" {
+		err := os.MkdirAll(filepath.FromSlash(dir), 0o755) //nolint:gosec // Public files
+		if err != nil {
+			return fmt.Errorf("failed to create the publish directory: %w", err)
+		}
+	}
+
+	q := u.Query()
+	// The sidecar metadata files would be served too
+	if !q.Has("metadata") {
+		q.Set("metadata", "skip")
+	}
+	// fileblob renames a temporary file to the object's name, which fails if os.TempDir is on another filesystem, as it is with a Docker volume
+	if !q.Has("no_tmp_dir") {
+		q.Set("no_tmp_dir", "true")
+	}
+	u.RawQuery = q.Encode()
+	return nil
 }
 
 // Close closes the bucket.

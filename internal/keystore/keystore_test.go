@@ -1,6 +1,7 @@
 package keystore
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -154,6 +155,42 @@ func TestFileBucket(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), fileInfo.Mode().Perm())
 	}
+}
+
+func TestFileBucketDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  url.Values
+	}{
+		{"defaults", "", url.Values{"metadata": {"skip"}, "no_tmp_dir": {"true"}}},
+		{"no_tmp_dir set", "?no_tmp_dir=1", url.Values{"metadata": {"skip"}, "no_tmp_dir": {"1"}}},
+		// fileblob takes any other value as true
+		{"no_tmp_dir turned off", "?no_tmp_dir=", url.Values{"metadata": {"skip"}, "no_tmp_dir": {""}}},
+		{"metadata set", "?metadata=", url.Values{"metadata": {""}, "no_tmp_dir": {"true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(fileURL(t.TempDir()) + tc.query)
+			require.NoError(t, err)
+			require.NoError(t, prepareFileBucket(u))
+			assert.Equal(t, tc.want, u.Query())
+		})
+	}
+}
+
+// A rename from os.TempDir fails when it's on another filesystem than the bucket
+func TestSaveDoesNotUseTempDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
+
+	s := open(t, fileURL(filepath.Join(dir, "keys")), "", "")
+	key, created, err := s.LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
+	require.NoError(t, err)
+	assert.True(t, created)
+
+	loaded, err := s.Load(t.Context(), "ES256")
+	require.NoError(t, err)
+	assert.Equal(t, key.ID(), loaded.ID())
 }
 
 func TestEncryptionMismatch(t *testing.T) {

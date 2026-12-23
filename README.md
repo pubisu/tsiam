@@ -55,6 +55,8 @@ tsiam gives every node in a [Tailscale](https://tailscale.com) tailnet an identi
      ghcr.io/<owner>/tsiam:latest
    ```
 
+   The image runs as user 65532. A new named volume gets that owner by itself, but if you mount a host directory at `/var/lib/tsiam` instead, change its owner first: `sudo chown 65532:65532 DIRECTORY`.
+
 4. Grant nodes the audiences they may request, in the Tailscale ACL policy:
 
    ```json

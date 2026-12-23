@@ -55,7 +55,7 @@ type Store struct {
 }
 
 // Open opens the bucket and the keeper.
-// For file:// buckets, it creates the directory with mode 0700 if it doesn't exist, and doesn't write metadata files unless the URL sets "metadata".
+// For file:// buckets, it creates the directory with mode 0700 if it doesn't exist, doesn't write metadata files unless the URL sets "metadata", and writes temporary files in that directory unless the URL sets "no_tmp_dir".
 func Open(ctx context.Context, opts Options) (*Store, error) {
 	u, err := url.Parse(opts.BucketURL)
 	if err != nil {
@@ -101,12 +101,17 @@ func prepareFileBucket(u *url.URL) error {
 		}
 	}
 
-	// The sidecar metadata file would hold a hash of the key file
 	q := u.Query()
+	// The sidecar metadata file would hold a hash of the key file
 	if !q.Has("metadata") {
 		q.Set("metadata", "skip")
-		u.RawQuery = q.Encode()
 	}
+	// fileblob renames a temporary file to the key's name, which fails if os.TempDir is on another filesystem, as it is with a Docker volume.
+	// This also keeps the temporary file in the 0700 directory.
+	if !q.Has("no_tmp_dir") {
+		q.Set("no_tmp_dir", "true")
+	}
+	u.RawQuery = q.Encode()
 	return nil
 }
 

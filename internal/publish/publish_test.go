@@ -3,6 +3,7 @@ package publish
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -166,6 +167,39 @@ func TestFileBucket(t *testing.T) {
 		names[i] = e.Name()
 	}
 	assert.ElementsMatch(t, []string{"jwks.json", "openid-configuration"}, names, "no metadata sidecar files")
+}
+
+func TestFileBucketDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  url.Values
+	}{
+		{"defaults", "", url.Values{"metadata": {"skip"}, "no_tmp_dir": {"true"}}},
+		{"no_tmp_dir set", "?no_tmp_dir=1", url.Values{"metadata": {"skip"}, "no_tmp_dir": {"1"}}},
+		// fileblob takes any other value as true
+		{"no_tmp_dir turned off", "?no_tmp_dir=", url.Values{"metadata": {"skip"}, "no_tmp_dir": {""}}},
+		{"metadata set", "?metadata=", url.Values{"metadata": {""}, "no_tmp_dir": {"true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse("file://" + filepath.ToSlash(t.TempDir()) + tc.query)
+			require.NoError(t, err)
+			require.NoError(t, prepareFileBucket(u))
+			assert.Equal(t, tc.want, u.Query())
+		})
+	}
+}
+
+// A rename from os.TempDir fails when it's on another filesystem than the bucket
+func TestPublishDoesNotUseTempDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
+
+	p := open(t, "file://"+filepath.ToSlash(filepath.Join(dir, "site")), "")
+	k := newKey(t)
+	_, err := p.Publish(t.Context(), docs(t, k), true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{k.ID()}, kids(t, p))
 }
 
 func TestOpenErrors(t *testing.T) {
