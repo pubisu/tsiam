@@ -22,6 +22,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"tailscale.com/tailcfg"
 
 	"github.com/pubisu/tsiam/internal/authz"
@@ -688,10 +690,67 @@ func TestFunnel(t *testing.T) {
 	} {
 		assert.Equal(t, http.StatusNotFound, h.send(req[0], req[1], `{"audience":"sts.amazonaws.com"}`, funnel).Code, req)
 	}
+	assert.Equal(t, http.StatusNotFound, h.send(http.MethodPost, PathToken, strings.Repeat("x", maxBodyBytes+1), funnel).Code, "a large body gets the same answer")
 	// Connections that ConnContext didn't see are treated like Funnel
 	unknown := map[string]string{hdrUnknown: "1", "Content-Type": "application/json"}
 	assert.Equal(t, http.StatusNotFound, h.send(http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, unknown).Code)
 	assert.Equal(t, http.StatusOK, h.send(http.MethodGet, oidc.JWKSPath, "", unknown).Code)
+}
+
+func TestAccessLogAndTraces(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		body       string
+		funnel     string
+		wantStatus int
+		wantClient string
+		wantRoute  string
+	}{
+		{"tailnet", http.MethodGet, oidc.JWKSPath, "", "", http.StatusOK, "100.64.1.1", oidc.JWKSPath},
+		{"funnel", http.MethodGet, oidc.JWKSPath, "", "198.51.100.7", http.StatusOK, "198.51.100.7", oidc.JWKSPath},
+		{"large body", http.MethodPost, PathToken, strings.Repeat("x", maxBodyBytes+1), "", http.StatusRequestEntityTooLarge, "100.64.1.1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			spans := tracetest.NewSpanRecorder()
+			// otelhttp takes the tracer provider from the span in the request's context
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+			ctx, _ := tp.Tracer("test").Start(t.Context(), "parent")
+			req := httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(tc.body))
+			req.Host = testHost
+			req.RemoteAddr = testRemote
+			req.Header.Set("X-Forwarded-For", "203.0.113.66")
+			if tc.funnel != "" {
+				req.Header.Set(hdrFunnel, tc.funnel)
+			}
+			rec := httptest.NewRecorder()
+			h.srv.Handler().ServeHTTP(rec, req)
+			assert.Equal(t, tc.wantStatus, rec.Code)
+			require.Len(t, spans.Ended(), 1)
+			span := spans.Ended()[0]
+			attrs := attribute.NewSet(span.Attributes()...)
+			client, ok := attrs.Value("client.address")
+			require.True(t, ok)
+			assert.Equal(t, tc.wantClient, client.AsString())
+			route, ok := attrs.Value("http.route")
+			assert.Equal(t, tc.wantRoute != "", ok)
+			if ok {
+				assert.Equal(t, tc.wantRoute, route.AsString())
+				assert.Equal(t, tc.method+" "+tc.wantRoute, span.Name())
+			}
+			logs := h.logs.String()
+			assert.Contains(t, logs, strconv.Itoa(tc.wantStatus)+": "+http.StatusText(tc.wantStatus))
+			assert.Contains(t, logs, "trace_id="+span.SpanContext().TraceID().String())
+			assert.NotContains(t, logs, "203.0.113.66")
+			if tc.funnel == "" {
+				assert.NotContains(t, logs, "funnelClient")
+			} else {
+				assert.Contains(t, logs, "funnelClient="+tc.funnel)
+			}
+		})
+	}
 }
 
 func TestKnownHost(t *testing.T) {

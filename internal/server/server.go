@@ -135,19 +135,25 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET "+PathHealth, s.tailnetOnly(http.HandlerFunc(s.handleHealth)))
 	return chain(mux,
 		s.recoverPanics,
-		s.limitBody,
-		s.annotateFunnel,
-		s.accessLog(),
+		// Before tracing, which would record the header as the client's address
+		stripForwardedFor,
 		otelhttp.NewMiddleware("tsiam",
 			otelhttp.WithServerName(net.JoinHostPort(s.hostname, "443")),
 			otelhttp.WithPublicEndpointFn(func(r *http.Request) bool { return s.classify(r).Funnel }),
+			otelhttp.WithRouteTracking(),
 		),
-		stripForwardedFor,
+		// Inside tracing, so the log has the trace ID
+		s.accessLog(),
+		// Inside both, since it adds to the span and to the log
+		s.annotateFunnel,
 		s.funnelGate,
+		s.limitBody,
 		s.knownHost,
 		noSniff,
 		// Again inside the logging and tracing middleware, so they see the 500
 		s.recoverPanics,
+		// Around the mux: accessLog copies the request, so tracing doesn't see the route the mux sets on it
+		otelhttp.RouteMiddleware,
 	)
 }
 
