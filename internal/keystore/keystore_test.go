@@ -1,10 +1,14 @@
 package keystore
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -213,6 +217,72 @@ func TestEncryptionMismatch(t *testing.T) {
 		_, err := open(t, fileURL(dir), "", otherKeeper).Load(t.Context(), "ES256")
 		require.ErrorContains(t, err, "failed to decrypt")
 	})
+}
+
+// Answers AWS KMS requests: the ciphertext is the plaintext, reversed
+func fakeKMS(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			KeyId                     string
+			Plaintext, CiphertextBlob []byte
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		var answer map[string]any
+		switch {
+		case req.KeyId == "alias/denied":
+			w.WriteHeader(http.StatusBadRequest)
+			answer = map[string]any{"__type": "AccessDeniedException", "message": "not authorized to use alias/denied"}
+		case r.Header.Get("X-Amz-Target") == "TrentService.Encrypt":
+			assert.LessOrEqual(t, len(req.Plaintext), 4096, "the most AWS KMS encrypts")
+			slices.Reverse(req.Plaintext)
+			answer = map[string]any{"KeyId": req.KeyId, "CiphertextBlob": req.Plaintext}
+		default:
+			slices.Reverse(req.CiphertextBlob)
+			answer = map[string]any{"KeyId": req.KeyId, "Plaintext": req.CiphertextBlob}
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(answer))
+	}))
+	t.Cleanup(srv.Close)
+	return "?region=us-east-1&anonymous=true&endpoint=" + url.QueryEscape(srv.URL)
+}
+
+func TestAWSKMS(t *testing.T) {
+	params := fakeKMS(t)
+	dir := t.TempDir()
+	s := open(t, fileURL(dir), "", "awskms:///alias/tsiam"+params)
+	assert.True(t, s.Encrypted())
+	// The largest key tsiam creates
+	key, created, err := s.LoadOrCreate(t.Context(), "RS256", signing.GenerateOptions{RSABits: 4096})
+	require.NoError(t, err)
+	assert.True(t, created)
+	stored, err := os.ReadFile(filepath.Join(dir, "rs256.key"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(stored), "RS256")
+	loaded, err := s.Load(t.Context(), "RS256")
+	require.NoError(t, err)
+	assert.Equal(t, key.ID(), loaded.ID())
+	// Errors say what went wrong, but not with which key
+	_, _, err = open(t, fileURL(t.TempDir()), "", "awskms:///alias/denied"+params).LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
+	require.ErrorContains(t, err, "AccessDeniedException")
+	assert.NotContains(t, err.Error(), "alias/denied")
+}
+
+func TestKMSOpenErrorsLeaveOutTheKey(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing.json"))
+	for _, keeper := range []string{
+		"awskms:///alias/secret-name?region=us-east-1&nope=1",
+		"gcpkms://projects/secret-name/locations/global/keyRings/r/cryptoKeys/k",
+		"base64key://secret-name",
+		"awskms://secret-name:port",
+	} {
+		_, err := Open(t.Context(), Options{BucketURL: "mem://", KeeperURL: keeper})
+		require.ErrorContains(t, err, "failed to open keeper")
+		assert.NotContains(t, err.Error(), "secret-name")
+	}
 }
 
 func TestOpenErrors(t *testing.T) {

@@ -75,6 +75,10 @@ func TestLoadWithoutFile(t *testing.T) {
 	assert.Equal(t, []string{"RS256"}, cfg.Signing.Algorithms)
 	assert.Equal(t, 3072, cfg.Signing.RSABits)
 	assert.Empty(t, cfg.Signing.Bucket, "signing.bucket has no default; validation requires it")
+	assert.False(t, cfg.Signing.AllowUnencrypted)
+	assert.True(t, cfg.Issuer.IncludeAddresses)
+	assert.True(t, cfg.Issuer.IncludeUser)
+	assert.True(t, cfg.Tailscale.UploadLogs)
 	assert.False(t, cfg.EphemeralKeys())
 	assert.Equal(t, "auto", cfg.Log.Format)
 }
@@ -136,6 +140,7 @@ func TestEnvironmentTypes(t *testing.T) {
 	t.Setenv("TSIAM_ISSUER_REQUIRE_GRANT", "false")
 	t.Setenv("TSIAM_ISSUER_RATE_LIMIT", "10")
 	t.Setenv("TSIAM_TAILSCALE_AUTH_KEY", "tskey-auth-x")
+	t.Setenv("TSIAM_SIGNING_REVOKED_KEYS", "kid-a,kid-b")
 	cfg, err := Load(LoadOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sts.amazonaws.com", "api://AzureADTokenExchange"}, cfg.Issuer.Audiences)
@@ -143,6 +148,7 @@ func TestEnvironmentTypes(t *testing.T) {
 	assert.False(t, cfg.Issuer.RequireGrant)
 	assert.Equal(t, 10, cfg.Issuer.RateLimit)
 	assert.Equal(t, "tskey-auth-x", cfg.Tailscale.AuthKey)
+	assert.Equal(t, []string{"kid-a", "kid-b"}, cfg.Signing.RevokedKeys)
 }
 
 func TestUnknownOptions(t *testing.T) {
@@ -228,6 +234,8 @@ func TestValidateErrors(t *testing.T) {
 		"rsa bits":              {func(c *Config) { c.Signing.RSABits = 1024 }, "signing.rsa_bits"},
 		"bucket url":            {func(c *Config) { c.Signing.Bucket = "no-scheme" }, "signing.bucket"},
 		"encryption key scheme": {func(c *Config) { c.Signing.EncryptionKey = "base64key://c2VjcmV0" }, "hpke://"},
+		"unencrypted keys":      {func(c *Config) { c.Signing.EncryptionKey = "" }, "signing.allow_unencrypted"},
+		"empty revoked key":     {func(c *Config) { c.Signing.RevokedKeys = []string{" "} }, "signing.revoked_keys"},
 		"no bucket":             {func(c *Config) { c.Signing.Bucket = "" }, "signing.bucket is required"},
 		"publish no issuer url": {func(c *Config) { c.Issuer.URL = "" }, "needs issuer.url"},
 		"publish prefix only":   {func(c *Config) { c.Publish.Bucket = ""; c.Publish.Prefix = "x/" }, "needs publish.bucket"},
@@ -242,6 +250,20 @@ func TestValidateErrors(t *testing.T) {
 			_, err := c.Validate()
 			require.ErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+func TestValidateEncryptionKeySchemes(t *testing.T) {
+	for _, key := range []string{
+		"hpke://env/HPKE_KEY",
+		"awskms:///arn:aws:kms:us-east-1:111122223333:key/ID?region=us-east-1",
+		"gcpkms://projects/P/locations/global/keyRings/R/cryptoKeys/K",
+	} {
+		c := valid()
+		c.Signing.EncryptionKey = key
+		warnings, err := c.Validate()
+		require.NoError(t, err, key)
+		assert.Empty(t, warnings, key)
 	}
 }
 
@@ -273,7 +295,7 @@ func TestValidateWarnings(t *testing.T) {
 	}{
 		"no RS256":       {func(c *Config) { c.Signing.Algorithms = []string{"ES256"} }, "RS256"},
 		"ML-DSA":         {func(c *Config) { c.Signing.Algorithms = []string{"RS256", "ML-DSA-65"} }, "ML-DSA"},
-		"unencrypted":    {func(c *Config) { c.Signing.EncryptionKey = "" }, "unencrypted"},
+		"unencrypted":    {func(c *Config) { c.Signing.EncryptionKey = ""; c.Signing.AllowUnencrypted = true }, "unencrypted"},
 		"mem bucket":     {func(c *Config) { c.Signing.Bucket = "mem://"; c.Signing.EncryptionKey = "" }, "single instance"},
 		"mem encryption": {func(c *Config) { c.Signing.Bucket = "mem://" }, "no effect"},
 		"no grant":       {func(c *Config) { c.Issuer.RequireGrant = false }, "require_grant"},

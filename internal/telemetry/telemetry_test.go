@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +51,9 @@ func TestSetupText(t *testing.T) {
 	assert.Contains(t, out, "hello")
 	assert.Contains(t, out, "n=1")
 	assert.NotContains(t, out, "\x1b[", "no colors when not writing to a terminal")
+	stamp, _, _ := strings.Cut(out, " ")
+	_, err = time.Parse(time.RFC3339, stamp)
+	require.NoError(t, err, "timestamps have the offset from UTC")
 }
 
 func TestSetupConsoleExporters(t *testing.T) {

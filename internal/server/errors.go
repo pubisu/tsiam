@@ -2,6 +2,9 @@ package server
 
 import "net/http"
 
+// Every problem's type is this and its name
+const problemPrefix = "urn:tsiam:problem:"
+
 // problem is an error response in the format of RFC 9457
 type problem struct {
 	Type   string `json:"type"`
@@ -17,7 +20,7 @@ func (p problem) withDetail(detail string) problem {
 }
 
 func newProblem(status int, slug string, title string) problem {
-	return problem{Type: "urn:tsiam:problem:" + slug, Title: title, Status: status}
+	return problem{Type: problemPrefix + slug, Title: title, Status: status}
 }
 
 var (

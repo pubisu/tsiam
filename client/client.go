@@ -18,9 +18,9 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -97,7 +97,9 @@ func (e *Error) Error() string {
 }
 
 // Endpoint returns the token endpoint of a server, given its MagicDNS name,
-// for https://<name>, or its URL.
+// for https://<name>, or its URL. An http:// URL is only for a server on the
+// same machine, as in tests, since tokens would cross the network in the
+// clear.
 func Endpoint(server string) (string, error) {
 	if !strings.Contains(server, "://") {
 		server = "https://" + server
@@ -109,9 +111,20 @@ func Endpoint(server string) (string, error) {
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return "", fmt.Errorf("invalid server %q: use its MagicDNS name or an https:// URL", server)
 	}
+	if u.Scheme == "http" && !isLoopback(u.Hostname()) {
+		return "", fmt.Errorf("invalid server %q: http:// would send tokens in the clear, use https://", server)
+	}
 	u.Path = strings.TrimSuffix(u.Path, "/") + PathToken
 	u.RawQuery = ""
 	return u.String(), nil
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }
 
 // Client gets tokens from a server.
@@ -244,20 +257,26 @@ type Cached struct {
 	client *Client
 	req    Request
 
-	mu  sync.Mutex
-	tok Token
+	// Holds one value while tok is in use: unlike a mutex, a caller can stop
+	// waiting for it when its context ends
+	lock chan struct{}
+	tok  Token
 }
 
 // Cached returns a token, as req asks, that's kept while it lasts.
 func (c *Client) Cached(req Request) *Cached {
 	req.Claims = maps.Clone(req.Claims)
-	return &Cached{client: c, req: req}
+	return &Cached{client: c, req: req, lock: make(chan struct{}, 1)}
 }
 
 // Token returns the token kept, or asks the server for a new one.
 func (s *Cached) Token(ctx context.Context) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	select {
+	case s.lock <- struct{}{}:
+	case <-ctx.Done():
+		return "", fmt.Errorf("token request failed: %w", ctx.Err())
+	}
+	defer func() { <-s.lock }()
 	if s.tok.Token != "" {
 		margin := min(refreshMargin, s.tok.ExpiresAt.Sub(s.tok.IssuedAt)/2)
 		if s.client.now().Add(margin).Before(s.tok.ExpiresAt) {
@@ -275,8 +294,8 @@ func (s *Cached) Token(ctx context.Context) (string, error) {
 // Forget drops the token if it's the one kept, so the next call asks for
 // a new one: for a token the relying party refused.
 func (s *Cached) Forget(token string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock <- struct{}{}
+	defer func() { <-s.lock }()
 	if s.tok.Token == token {
 		s.tok = Token{}
 	}

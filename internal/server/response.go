@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
+
+	sloghttp "github.com/samber/slog-http"
 )
 
 // Sent when a response can't be encoded; the encoding of probInternal
 const internalErrorBody = `{"type":"urn:tsiam:problem:internal-error","title":"Something went wrong on the server","status":500}` + "\n"
 
-// writeProblem sends an error response.
+// writeProblem sends an error response, and adds the problem's name to the request's log entry.
 func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, p problem) {
+	sloghttp.AddCustomAttributes(r, slog.String("problem", strings.TrimPrefix(p.Type, problemPrefix)))
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, p.Status, "application/problem+json", p)
 }

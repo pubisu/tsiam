@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/envknob"
 	_ "tailscale.com/feature/identityfederation" // Lets the node join with workload identity federation
 	"tailscale.com/tsnet"
 )
@@ -30,6 +31,8 @@ type Options struct {
 	StateDir  string
 	Ephemeral bool
 	Tags      []string
+	// Don't upload the node's logs to Tailscale. Tailnets that require network flow logs refuse such nodes.
+	NoLogUpload bool
 	// Destination for the node's logs; slog.Default() if nil
 	Logger *slog.Logger
 	// If true, also logs tsnet's internal messages, at the debug level
@@ -51,6 +54,9 @@ func Start(ctx context.Context, opts Options) (*Node, error) {
 		log = slog.Default()
 	}
 	log = log.With(slog.String("component", "tsnet"))
+	if opts.NoLogUpload {
+		envknob.SetNoLogsNoSupport()
+	}
 	srv := &tsnet.Server{
 		Hostname:      opts.Hostname,
 		AuthKey:       opts.AuthKey,
@@ -126,7 +132,7 @@ func (n *Node) Listen(funnel bool) (net.Listener, error) {
 }
 
 // TLSConfig returns the server TLS configuration.
-// It prefers hybrid ML-KEM key exchange, and offers X25519 and P-256 to clients without it.
+// It prefers hybrid ML-KEM key exchange, and offers X25519, P-256, and P-384 to clients without it. In FIPS 140-3 mode, crypto/tls leaves out X25519.
 func TLSConfig(getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)) *tls.Config {
 	return &tls.Config{
 		GetCertificate: getCertificate,
@@ -138,6 +144,7 @@ func TLSConfig(getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, erro
 			tls.SecP384r1MLKEM1024,
 			tls.X25519,
 			tls.CurveP256,
+			tls.CurveP384,
 		},
 	}
 }

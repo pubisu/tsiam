@@ -9,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"gocloud.dev/blob"
 	_ "gocloud.dev/blob/azureblob"
@@ -38,6 +41,7 @@ var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv
 type Publisher struct {
 	bucket *blob.Bucket
 	prefix string
+	now    func() time.Time
 }
 
 // Open opens the bucket. Objects are named prefix + ".well-known/...".
@@ -56,7 +60,7 @@ func Open(ctx context.Context, bucketURL string, prefix string) (*Publisher, err
 	if err != nil {
 		return nil, fmt.Errorf("failed to open publish bucket: %w", err)
 	}
-	return &Publisher{bucket: bucket, prefix: prefix}, nil
+	return &Publisher{bucket: bucket, prefix: prefix, now: time.Now}, nil
 }
 
 func prepareFileBucket(u *url.URL) error {
@@ -100,10 +104,24 @@ func (p *Publisher) JWKSObject() string {
 	return p.prefix + strings.TrimPrefix(oidc.JWKSPath, "/")
 }
 
+// Retain says which earlier keys stay in the JWKS, so that tokens signed before a restart still verify.
+type Retain struct {
+	// How long a key stays after the first Publish without it; the JWKS records when that ends, so publishing again doesn't extend it
+	For time.Duration
+	// IDs of keys to remove at once
+	Revoked []string
+}
+
 // Result describes what Publish wrote.
 type Result struct {
 	// Earlier keys kept in the JWKS
 	Retained int
+	// When the first of them expires, and Publish has to run again to remove it; zero if there are none
+	NextExpiry time.Time
+	// Earlier keys removed because their time is over
+	Expired int
+	// Earlier keys removed because they're revoked
+	Revoked int
 	// Earlier keys left out: over MaxRetainedKeys, or without a kid, with private members, or not a JSON object
 	Dropped int
 	// The published JWKS wasn't a valid key set, so it was replaced
@@ -111,18 +129,13 @@ type Result struct {
 }
 
 // Publish writes the JWKS, then the discovery document.
-// With retain, the JWKS also keeps the public keys already published that aren't in docs, up to MaxRetainedKeys, so tokens signed before a restart still verify.
-func (p *Publisher) Publish(ctx context.Context, docs oidc.Documents, retain bool) (Result, error) {
-	jwks := docs.JWKS
-	var res Result
-	if retain {
-		var err error
-		jwks, res, err = p.withPrevious(ctx, docs.JWKS)
-		if err != nil {
-			return Result{}, err
-		}
+// The JWKS also keeps public keys already published that aren't in docs, as retain says, up to MaxRetainedKeys.
+func (p *Publisher) Publish(ctx context.Context, docs oidc.Documents, retain Retain) (Result, error) {
+	jwks, res, err := p.withPrevious(ctx, docs.JWKS, retain)
+	if err != nil {
+		return Result{}, err
 	}
-	err := p.write(ctx, p.JWKSObject(), jwks, jwksCacheControl)
+	err = p.write(ctx, p.JWKSObject(), jwks, jwksCacheControl)
 	if err != nil {
 		return Result{}, err
 	}
@@ -138,7 +151,7 @@ type keySet struct {
 }
 
 // Appends the previously published keys to the new JWKS
-func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, Result, error) {
+func (p *Publisher) withPrevious(ctx context.Context, current []byte, retain Retain) ([]byte, Result, error) {
 	var set keySet
 	err := json.Unmarshal(current, &set)
 	if err != nil {
@@ -146,11 +159,11 @@ func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, R
 	}
 	seen := map[string]bool{}
 	for _, k := range set.Keys {
-		kid, err := keyID(k)
+		info, err := parseKey(k)
 		if err != nil {
 			return nil, Result{}, fmt.Errorf("invalid key in the JWKS: %w", err)
 		}
-		seen[kid] = true
+		seen[info.Kid] = true
 	}
 	old, err := p.bucket.ReadAll(ctx, p.JWKSObject())
 	switch {
@@ -165,19 +178,42 @@ func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, R
 		return current, Result{ReplacedInvalid: true}, nil //nolint:nilerr // An unreadable JWKS is replaced, and ReplacedInvalid reports it
 	}
 	var res Result
+	now := p.now()
 	for _, k := range previous.Keys {
-		kid, err := keyID(k)
+		info, err := parseKey(k)
 		switch {
-		case err != nil || kid == "" || hasPrivateMembers(k) || res.Retained == MaxRetainedKeys:
+		case err != nil || info.Kid == "" || hasPrivateMembers(k):
 			res.Dropped++
 			continue
-		case seen[kid]:
+		case seen[info.Kid]:
 			// Still current
 			continue
+		case slices.Contains(retain.Revoked, info.Kid):
+			res.Revoked++
+			continue
 		}
-		seen[kid] = true
+		if info.Exp == 0 {
+			info.Exp = now.Add(retain.For).Unix()
+			k, err = withExpiry(k, info.Exp)
+			if err != nil {
+				return nil, Result{}, err
+			}
+		}
+		expiry := time.Unix(info.Exp, 0)
+		switch {
+		case !now.Before(expiry):
+			res.Expired++
+			continue
+		case res.Retained == MaxRetainedKeys:
+			res.Dropped++
+			continue
+		}
+		seen[info.Kid] = true
 		set.Keys = append(set.Keys, k)
 		res.Retained++
+		if res.NextExpiry.IsZero() || expiry.Before(res.NextExpiry) {
+			res.NextExpiry = expiry
+		}
 	}
 	merged, err := json.Marshal(set)
 	if err != nil {
@@ -197,15 +233,33 @@ func (p *Publisher) write(ctx context.Context, key string, data []byte, cacheCon
 	return nil
 }
 
-func keyID(raw json.RawMessage) (string, error) {
-	var k struct {
-		Kid string `json:"kid"`
-	}
+type keyInfo struct {
+	Kid string `json:"kid"`
+	// When an earlier key leaves the JWKS, in Unix seconds; 0 while it's current. OpenID Federation registers this JWK member.
+	Exp int64 `json:"exp"`
+}
+
+func parseKey(raw json.RawMessage) (keyInfo, error) {
+	var k keyInfo
 	err := json.Unmarshal(raw, &k)
 	if err != nil {
-		return "", fmt.Errorf("key isn't a JSON object with a string kid: %w", err)
+		return keyInfo{}, fmt.Errorf("key isn't a JSON object with a string kid: %w", err)
 	}
-	return k.Kid, nil
+	return k, nil
+}
+
+func withExpiry(raw json.RawMessage, exp int64) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	err := json.Unmarshal(raw, &members)
+	if err != nil {
+		return nil, fmt.Errorf("key isn't a JSON object: %w", err)
+	}
+	members["exp"] = strconv.AppendInt(nil, exp, 10)
+	out, err := json.Marshal(members)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode key: %w", err)
+	}
+	return out, nil
 }
 
 // A key that can't be decoded counts as private, so it's never republished

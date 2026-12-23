@@ -42,6 +42,8 @@ type Tailscale struct {
 	Tags []string `mapstructure:"tags"`
 	// Serve the discovery document and JWKS on the internet with Tailscale Funnel
 	Funnel bool `mapstructure:"funnel"`
+	// Upload the node's logs to Tailscale, which its support relies on
+	UploadLogs bool `mapstructure:"upload_logs"`
 }
 
 // Values of Issuer.Subject
@@ -73,6 +75,10 @@ type Issuer struct {
 	Claim string `mapstructure:"claim"`
 	// Name of the claim with the claims a caller sets, as its grants allow
 	CallerClaim string `mapstructure:"caller_claim"`
+	// Add the node's tailnet addresses to the identity claim
+	IncludeAddresses bool `mapstructure:"include_addresses"`
+	// Add the login name of an untagged node's user to the identity claim
+	IncludeUser bool `mapstructure:"include_user"`
 	// Add the node's tsiam grants to the identity claim
 	IncludeGrants bool `mapstructure:"include_grants"`
 	// Token requests per minute from each node; 0 for no limit
@@ -89,8 +95,12 @@ type Signing struct {
 	Bucket string `mapstructure:"bucket"`
 	// Prefix for the key objects
 	Prefix string `mapstructure:"prefix"`
-	// hpke:// URL of the key that encrypts the stored keys
+	// URL of the key that encrypts the stored keys: hpke://, awskms://, or gcpkms://
 	EncryptionKey string `mapstructure:"encryption_key"`
+	// Store the keys unencrypted if there's no EncryptionKey, rather than refuse to start
+	AllowUnencrypted bool `mapstructure:"allow_unencrypted"`
+	// IDs of keys, such as stolen ones, that tsiam doesn't sign with and removes from the published JWKS
+	RevokedKeys []string `mapstructure:"revoked_keys"`
 }
 
 // Publish configures writing the discovery document and JWKS to a bucket.

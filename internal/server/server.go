@@ -146,10 +146,11 @@ func (s *Server) routes() http.Handler {
 		s.accessLog(),
 		// Inside both, since it adds to the span and to the log
 		s.annotateFunnel,
+		// Before the middleware that refuses requests, so refusals have the headers too
+		securityHeaders,
 		s.funnelGate,
 		s.limitBody,
 		s.knownHost,
-		noSniff,
 		// Again inside the logging and tracing middleware, so they see the 500
 		s.recoverPanics,
 		// Around the mux: accessLog copies the request, so tracing doesn't see the route the mux sets on it

@@ -1,6 +1,7 @@
 package tailnet
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/envknob"
 	"tailscale.com/ipn"
 	"tailscale.com/tailcfg"
 )
@@ -98,7 +100,20 @@ func TestTLSConfig(t *testing.T) {
 	assert.Equal(t, tls.X25519MLKEM768, cfg.CurvePreferences[0], "ML-KEM key exchange comes first")
 }
 
+// The key exchanges of clients without ML-KEM that NIST approves
+func TestTLSHandshakeCurves(t *testing.T) {
+	for _, curve := range []tls.CurveID{tls.CurveP256, tls.CurveP384} {
+		assert.Equal(t, curve, handshake(t, &tls.Config{CurvePreferences: []tls.CurveID{curve}}).CurveID)
+	}
+}
+
 func TestTLSHandshakeUsesMLKEM(t *testing.T) {
+	assert.Equal(t, tls.X25519MLKEM768, handshake(t, &tls.Config{}).CurveID)
+}
+
+// Connects to a server with TLSConfig
+func handshake(t *testing.T, client *tls.Config) tls.ConnectionState {
+	t.Helper()
 	cert := selfSigned(t)
 	cfg := TLSConfig(func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil })
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
@@ -118,11 +133,29 @@ func TestTLSHandshakeUsesMLKEM(t *testing.T) {
 		}
 		serverErr <- errors.Join(tc.Handshake(), tc.Close())
 	}()
-	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // Self-signed test certificate
+	client.InsecureSkipVerify = true // Self-signed test certificate
+	client.MinVersion = tls.VersionTLS13
+	conn, err := tls.Dial("tcp", ln.Addr().String(), client)
 	require.NoError(t, err)
-	assert.Equal(t, tls.X25519MLKEM768, conn.ConnectionState().CurveID)
 	require.NoError(t, <-serverErr)
 	require.NoError(t, conn.Close())
+	return conn.ConnectionState()
+}
+
+func TestNoLogUpload(t *testing.T) {
+	// Restores the variable that Start sets
+	t.Setenv("TS_NO_LOGS_NO_SUPPORT", "")
+	t.Setenv("TS_CONTROL_URL", "http://127.0.0.1:9")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	start := func(noUpload bool) {
+		_, err := Start(ctx, Options{Hostname: "tsiam", StateDir: t.TempDir(), NoLogUpload: noUpload})
+		require.ErrorContains(t, err, "failed to join the tailnet")
+	}
+	start(false)
+	assert.False(t, envknob.NoLogsNoSupport())
+	start(true)
+	assert.True(t, envknob.NoLogsNoSupport())
 }
 
 func selfSigned(t *testing.T) tls.Certificate {

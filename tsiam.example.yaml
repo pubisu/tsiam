@@ -41,6 +41,11 @@ tailscale:
   # Use either this or issuer.url with publish.bucket.
   funnel: false
 
+  # Upload the node's logs to Tailscale (log.tailscale.com), which its support relies on.
+  # If false, Tailscale can't help with this node, and a tailnet with network flow logs
+  # refuses to connect it. TS_NO_LOGS_NO_SUPPORT=true in the environment does the same.
+  upload_logs: true
+
 issuer:
   # Public URL that serves /.well-known/openid-configuration and /.well-known/jwks.json, used
   # as the iss claim. publish.bucket writes those files. If empty, the issuer is
@@ -77,6 +82,13 @@ issuer:
   # tsiam doesn't check them: they're the caller's word, signed. Left out when there are none.
   caller_claim: caller
 
+  # Add the node's tailnet IP addresses to the identity claim, as "addresses".
+  include_addresses: true
+
+  # Add the login name of the node's user to the identity claim, as "user". Tagged nodes
+  # have no user.
+  include_user: true
+
   # Add the node's tsiam grants to the identity claim, as "grants".
   include_grants: false
 
@@ -104,9 +116,19 @@ signing:
   # Prefix for the key objects, which are named after the algorithm, such as rs256.key.
   prefix: ""
 
-  # Key that encrypts the stored keys, created with tsiam keygen:
-  #   hpke:///path/to/file  or  hpke://env/VARIABLE
+  # Key that encrypts the stored keys (required, unless bucket is mem:// or
+  # allow_unencrypted is true):
+  #   hpke:///path/to/file  or  hpke://env/VARIABLE, for a key created with tsiam keygen
+  #   awskms:///KEY_ID_ARN_OR_ALIAS?region=us-east-1
+  #   gcpkms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY
   encryption_key: hpke://env/HPKE_KEY
+
+  # Start without encryption_key, and store the keys unencrypted.
+  allow_unencrypted: false
+
+  # IDs (kid) of keys that must not be used any more, such as stolen ones. tsiam removes them
+  # from the published JWKS at its next start, and doesn't start with one as its signing key.
+  revoked_keys: []
 
 publish:
   # Bucket where tsiam writes .well-known/openid-configuration and .well-known/jwks.json at

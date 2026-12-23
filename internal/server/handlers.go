@@ -130,14 +130,15 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probUnknownNode)
 		return
 	}
-	log := s.log.With(slog.String("nodeId", id.NodeID), slog.String("nodeName", id.Name), slog.String("audience", req.Audience))
+	log := s.log.With(slog.String("nodeId", id.NodeID), slog.String("nodeName", id.Name), slog.String("remoteAddr", r.RemoteAddr), slog.String("audience", req.Audience))
 	now := s.now()
 	switch {
 	case id.Shared || !authz.SameTailnet(id.Name, s.hostname):
 		log.WarnContext(ctx, "Rejected a node from another tailnet", slog.Bool("shared", id.Shared))
 		s.writeProblem(w, r, probForeignNode)
 		return
-	case id.KeyExpired || (!id.KeyExpiry.IsZero() && !now.Before(id.KeyExpiry)):
+	// Tokens live whole seconds, so a key in its last second counts as expired
+	case id.KeyExpired || (!id.KeyExpiry.IsZero() && id.KeyExpiry.Sub(now) < time.Second):
 		log.WarnContext(ctx, "Rejected a node with an expired key")
 		s.writeProblem(w, r, probExpiredKey)
 		return
@@ -389,13 +390,15 @@ func (s *Server) identityClaim(id tailnet.Identity) identityClaim {
 		Tailnet:  tailnetName,
 		Tags:     id.Tags,
 	}
-	for _, ip := range []string{id.IP4, id.IP6} {
-		if ip != "" {
-			claim.Addresses = append(claim.Addresses, ip)
+	if s.cfg.Issuer.IncludeAddresses {
+		for _, ip := range []string{id.IP4, id.IP6} {
+			if ip != "" {
+				claim.Addresses = append(claim.Addresses, ip)
+			}
 		}
 	}
 	// A tagged node belongs to its tags, not to the user who created it
-	if len(id.Tags) == 0 {
+	if s.cfg.Issuer.IncludeUser && len(id.Tags) == 0 {
 		claim.User = id.LoginName
 	}
 	if s.cfg.Issuer.IncludeGrants {

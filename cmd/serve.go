@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,8 @@ const (
 
 	// How long earlier keys stay in the published JWKS after their last token expires
 	retainMargin = time.Minute
+	// Wait before trying again to remove earlier keys from the published JWKS
+	publishRetryInterval = time.Minute
 )
 
 // What serve needs from the Tailscale node
@@ -67,7 +70,7 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 	}()
 	log := tel.Logger
 	slog.SetDefault(log)
-	log.Info("Starting tsiam", slog.String("version", buildinfo.Version), slog.String("config", cfg.File()))
+	log.Info("Starting tsiam", slog.String("version", buildinfo.Version), slog.String("fips140", buildinfo.FIPS140()), slog.String("config", cfg.File()))
 	for _, w := range warnings {
 		log.Warn(w)
 	}
@@ -98,16 +101,17 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 	}
 	joinCtx, cancel := context.WithTimeout(ctx, joinTimeout)
 	n, err := startNode(joinCtx, tailnet.Options{
-		Hostname:  cfg.Tailscale.Hostname,
-		AuthKey:   cfg.Tailscale.AuthKey,
-		ClientID:  cfg.Tailscale.ClientID,
-		IDToken:   idToken,
-		Audience:  cfg.Tailscale.IDTokenAudience,
-		StateDir:  cfg.Tailscale.StateDir,
-		Ephemeral: cfg.Tailscale.Ephemeral,
-		Tags:      cfg.Tailscale.Tags,
-		Logger:    log,
-		Verbose:   cfg.Log.Level == "debug",
+		Hostname:    cfg.Tailscale.Hostname,
+		AuthKey:     cfg.Tailscale.AuthKey,
+		ClientID:    cfg.Tailscale.ClientID,
+		IDToken:     idToken,
+		Audience:    cfg.Tailscale.IDTokenAudience,
+		StateDir:    cfg.Tailscale.StateDir,
+		Ephemeral:   cfg.Tailscale.Ephemeral,
+		Tags:        cfg.Tailscale.Tags,
+		NoLogUpload: !cfg.Tailscale.UploadLogs,
+		Logger:      log,
+		Verbose:     cfg.Log.Level == "debug",
 	})
 	cancel()
 	if err != nil {
@@ -194,6 +198,9 @@ func loadKeys(ctx context.Context, cfg *config.Config, log *slog.Logger) (keys [
 		if err != nil {
 			return nil, fmt.Errorf("failed to load the %s signing key: %w", alg, err)
 		}
+		if slices.Contains(cfg.Signing.RevokedKeys, key.ID()) {
+			return nil, fmt.Errorf("the %s signing key %s is in signing.revoked_keys: delete the object %s from signing.bucket, so that tsiam creates a new key", alg, key.ID(), store.ObjectName(alg))
+		}
 		attrs := []any{slog.String("algorithm", alg), slog.String("kid", key.ID()), slog.Bool("encrypted", store.Encrypted())}
 		switch {
 		case cfg.EphemeralKeys():
@@ -209,7 +216,7 @@ func loadKeys(ctx context.Context, cfg *config.Config, log *slog.Logger) (keys [
 }
 
 // Writes the discovery document and JWKS to publish.bucket.
-// If the JWKS kept keys from an earlier run, it returns a function that removes them once their tokens have expired.
+// If the JWKS kept keys from an earlier run, it returns a function that removes each once its tokens have expired.
 func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.Key, log *slog.Logger) (func(context.Context), error) {
 	docs, err := oidc.Build(cfg.Issuer.URL, []string{cfg.Issuer.Claim, cfg.Issuer.CallerClaim}, keys)
 	if err != nil {
@@ -228,7 +235,8 @@ func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.K
 		}
 		return nil
 	}
-	res, err := pub.Publish(pubCtx, docs, true)
+	retain := publish.Retain{For: cfg.Issuer.TTL + retainMargin, Revoked: cfg.Signing.RevokedKeys}
+	res, err := pub.Publish(pubCtx, docs, retain)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to publish to publish.bucket: %w", err), closePub())
 	}
@@ -237,6 +245,12 @@ func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.K
 		slog.String("object", pub.DiscoveryObject()),
 		slog.Int("earlierKeys", res.Retained),
 	)
+	if res.Expired > 0 {
+		log.Info("Removed earlier keys from the published JWKS", slog.Int("keys", res.Expired))
+	}
+	if res.Revoked > 0 {
+		log.Warn("Removed revoked keys from the published JWKS", slog.Int("keys", res.Revoked))
+	}
 	if res.Dropped > 0 {
 		log.Warn("Left earlier keys out of the published JWKS: over the limit, or invalid", slog.Int("dropped", res.Dropped), slog.Int("limit", publish.MaxRetainedKeys))
 	}
@@ -253,20 +267,25 @@ func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.K
 				log.Warn("Failed to close publish.bucket", slog.Any("error", closeErr))
 			}
 		}()
-		timer := time.NewTimer(cfg.Issuer.TTL + retainMargin)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
+		next := res.NextExpiry
+		for !next.IsZero() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Until(next)):
+			}
+			pubCtx, cancel := context.WithTimeout(ctx, publishTimeout)
+			res, err := pub.Publish(pubCtx, docs, retain)
+			cancel()
+			if err != nil {
+				log.Warn("Failed to remove earlier keys from the published JWKS, trying again later", slog.Any("error", err))
+				next = time.Now().Add(publishRetryInterval)
+				continue
+			}
+			if res.Expired > 0 {
+				log.Info("Removed earlier keys from the published JWKS", slog.Int("keys", res.Expired))
+			}
+			next = res.NextExpiry
 		}
-		pubCtx, cancel := context.WithTimeout(ctx, publishTimeout)
-		defer cancel()
-		_, err := pub.Publish(pubCtx, docs, false)
-		if err != nil {
-			log.Warn("Failed to remove earlier keys from the published JWKS", slog.Any("error", err))
-			return
-		}
-		log.Info("Removed earlier keys from the published JWKS")
 	}, nil
 }

@@ -208,6 +208,8 @@ func TestEndpoint(t *testing.T) {
 		"https://tsiam.example.ts.net/":      "https://tsiam.example.ts.net/v1/token",
 		"https://tsiam.example.ts.net/?a=b":  "https://tsiam.example.ts.net/v1/token",
 		"http://127.0.0.1:8080":              "http://127.0.0.1:8080/v1/token",
+		"http://localhost:8080":              "http://localhost:8080/v1/token",
+		"http://[::1]:8080":                  "http://[::1]:8080/v1/token",
 		"https://proxy.example.com/tsiam/":   "https://proxy.example.com/tsiam/v1/token",
 		"https://tsiam.example.ts.net:443/x": "https://tsiam.example.ts.net:443/x/v1/token",
 	} {
@@ -215,7 +217,7 @@ func TestEndpoint(t *testing.T) {
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
-	for _, bad := range []string{"ftp://x", "https://", "://"} {
+	for _, bad := range []string{"ftp://x", "https://", "://", "http://tsiam.example.ts.net", "HTTP://100.64.0.1", "http://127.0.0.1.example.com"} {
 		_, err := client.Endpoint(bad)
 		require.Error(t, err, bad)
 	}
@@ -312,6 +314,30 @@ func TestCached(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, renewed, next, "forgotten")
 	assert.Equal(t, 3, f.count())
+}
+
+// A caller that waits for another's token request stops when its own context ends
+func TestCachedWaitHonorsContext(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	s := (&client.Client{Server: srv.URL}).Cached(client.Request{Audience: audience})
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.Token(t.Context())
+		first <- err
+	}()
+	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	_, err := s.Token(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	close(release)
+	require.Error(t, <-first)
 }
 
 func TestTransport(t *testing.T) {

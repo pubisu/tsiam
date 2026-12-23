@@ -1,6 +1,6 @@
 // Package keystore keeps the token signing keys in a gocloud.dev blob bucket, one object per algorithm, optionally encrypted by a gocloud.dev secrets keeper.
 //
-// Supported bucket schemes: file, mem, s3, gs, azblob. The keeper scheme is hpke.
+// Supported bucket schemes: file, mem, s3, gs, azblob. Keeper schemes: hpke, and awskms and gcpkms for keys in AWS KMS and Google Cloud KMS.
 package keystore
 
 import (
@@ -22,8 +22,10 @@ import (
 	_ "gocloud.dev/blob/s3blob"
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/secrets"
+	_ "gocloud.dev/secrets/awskms"
+	_ "gocloud.dev/secrets/gcpkms"
 
-	_ "github.com/pubisu/tsiam/internal/hpkekeeper"
+	"github.com/pubisu/tsiam/internal/hpkekeeper"
 	"github.com/pubisu/tsiam/internal/signing"
 )
 
@@ -48,7 +50,9 @@ type Options struct {
 type Store struct {
 	bucket *blob.Bucket
 	keeper *secrets.Keeper
-	prefix string
+	// Names the keeper's key, so errors can leave it out
+	keeperURL *url.URL
+	prefix    string
 
 	// Called between a failed Load and Save in LoadOrCreate, for tests
 	beforeSave func()
@@ -73,9 +77,8 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 	s := &Store{bucket: bucket, prefix: opts.Prefix}
 	if opts.KeeperURL != "" {
-		s.keeper, err = secrets.OpenKeeper(ctx, opts.KeeperURL)
+		err = s.openKeeper(ctx, opts.KeeperURL)
 		if err != nil {
-			err = fmt.Errorf("failed to open keeper: %w", err)
 			closeErr := bucket.Close()
 			if closeErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to close bucket: %w", closeErr))
@@ -85,6 +88,43 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 	return s, nil
 }
+
+func (s *Store) openKeeper(ctx context.Context, keeperURL string) error {
+	var err error
+	s.keeperURL, err = url.Parse(keeperURL)
+	if err != nil {
+		// The parse error quotes the URL
+		return errors.New("failed to open keeper: invalid URL")
+	}
+	s.keeper, err = secrets.OpenKeeper(ctx, keeperURL)
+	if err != nil {
+		return fmt.Errorf("failed to open keeper: %w", s.withoutKey(err))
+	}
+	return nil
+}
+
+// Leaves the key's URL and name out of the message of an error from the keeper: the KMS drivers and services quote them.
+// The hpke driver's errors only name the file or the environment variable.
+func (s *Store) withoutKey(err error) error {
+	if s.keeperURL.Scheme == hpkekeeper.Scheme {
+		return err
+	}
+	msg := err.Error()
+	for _, secret := range []string{s.keeperURL.String(), strings.Trim(s.keeperURL.Host+s.keeperURL.Path, "/")} {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "[key]")
+		}
+	}
+	return &keeperError{msg: msg, err: err}
+}
+
+type keeperError struct {
+	msg string
+	err error
+}
+
+func (e *keeperError) Error() string { return e.msg }
+func (e *keeperError) Unwrap() error { return e.err }
 
 func prepareFileBucket(u *url.URL) error {
 	dir := u.Path
@@ -149,7 +189,7 @@ func (s *Store) Load(ctx context.Context, alg string) (*signing.Key, error) {
 	case s.keeper != nil:
 		data, err = s.keeper.Decrypt(ctx, data)
 		if err != nil {
-			return nil, fmt.Errorf("failed to decrypt %s signing key: %w", alg, err)
+			return nil, fmt.Errorf("failed to decrypt %s signing key: %w", alg, s.withoutKey(err))
 		}
 	}
 	defer clear(data)
@@ -178,7 +218,7 @@ func (s *Store) Save(ctx context.Context, key *signing.Key) error {
 	if s.keeper != nil {
 		data, err = s.keeper.Encrypt(ctx, data)
 		if err != nil {
-			return fmt.Errorf("failed to encrypt signing key: %w", err)
+			return fmt.Errorf("failed to encrypt signing key: %w", s.withoutKey(err))
 		}
 		opts.ContentType = "application/octet-stream"
 	}

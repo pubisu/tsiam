@@ -101,8 +101,9 @@ func (s *Server) annotateFunnel(next http.Handler) http.Handler {
 	})
 }
 
+// Logs every request with the caller's address, so refused ones can be traced to a node or a Funnel client
 func (s *Server) accessLog() middleware {
-	filters := []sloghttp.Filter{sloghttp.IgnoreStatus(http.StatusNotFound)}
+	var filters []sloghttp.Filter
 	if !s.cfg.Log.HealthChecks {
 		filters = append(filters, sloghttp.IgnorePath(PathHealth))
 	}
@@ -111,6 +112,7 @@ func (s *Server) accessLog() middleware {
 		ClientErrorLevel: slog.LevelWarn,
 		ServerErrorLevel: slog.LevelError,
 		WithUserAgent:    true,
+		WithClientIP:     true,
 		WithTraceID:      true,
 		Filters:          filters,
 	})
@@ -158,9 +160,10 @@ func (s *Server) knownHost(next http.Handler) http.Handler {
 	})
 }
 
-func noSniff(next http.Handler) http.Handler {
+func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		next.ServeHTTP(w, r)
 	})
 }

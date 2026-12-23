@@ -25,6 +25,9 @@ const (
 // Claims that tsiam sets itself, or that relying parties give a meaning to
 var reservedClaims = []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "azp", "nonce", "scope", "kid", "alg"}
 
+// Schemes of signing.encryption_key: tsiam's own HPKE keys, AWS KMS, and Google Cloud KMS
+var encryptionSchemes = []string{"hpke", "awskms", "gcpkms"}
+
 var (
 	hostnameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	tagRE      = regexp.MustCompile(`^tag:[a-zA-Z0-9][a-zA-Z0-9-]*$`)
@@ -149,8 +152,12 @@ func (c *Config) Validate() (warnings []string, err error) {
 		}
 	default:
 		checkBucketURL("signing.bucket", sg.Bucket, fail)
-		if sg.EncryptionKey == "" {
+		switch {
+		case sg.EncryptionKey != "":
+		case sg.AllowUnencrypted:
 			warn("signing.encryption_key isn't set: signing keys are stored unencrypted")
+		default:
+			fail("signing.encryption_key isn't set, so signing keys would be stored unencrypted: create a key with tsiam keygen, or use one in AWS KMS or Google Cloud KMS; set signing.allow_unencrypted to store them anyway")
 		}
 	}
 	sg.Prefix = strings.TrimPrefix(sg.Prefix, "/")
@@ -160,8 +167,15 @@ func (c *Config) Validate() (warnings []string, err error) {
 	if sg.EncryptionKey != "" {
 		u, parseErr := url.Parse(sg.EncryptionKey)
 		// The URL names where the key is, so neither it nor the parse error, which quotes it, is shown
-		if parseErr != nil || u.Scheme != "hpke" {
-			fail("signing.encryption_key must be an hpke:// URL, created with tsiam keygen")
+		if parseErr != nil || !slices.Contains(encryptionSchemes, u.Scheme) {
+			fail("signing.encryption_key must be an hpke:// URL, for a key created with tsiam keygen, or an awskms:// or gcpkms:// URL")
+		}
+	}
+	for i, id := range sg.RevokedKeys {
+		id = strings.TrimSpace(id)
+		sg.RevokedKeys[i] = id
+		if id == "" || !validate.IsPrintableASCII(id) {
+			fail("signing.revoked_keys must be key IDs, the kid values that tsiam logs and publishes")
 		}
 	}
 	// publish

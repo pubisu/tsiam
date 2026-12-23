@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/lmittmann/tint"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
@@ -28,6 +27,9 @@ import (
 
 	"github.com/pubisu/tsiam/internal/buildinfo"
 )
+
+// Time format of text logs: the offset from UTC makes them comparable with other systems' logs
+const textTimeFormat = "2006-01-02T15:04:05.000Z07:00"
 
 // Options configures Setup.
 type Options struct {
@@ -78,7 +80,7 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 	if opts.JSON {
 		handler = slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})
 	} else {
-		handler = tint.NewTextHandler(w, &tint.Options{Level: level, TimeFormat: time.DateTime, NoColor: !isTerminal(w)})
+		handler = tint.NewTextHandler(w, &tint.Options{Level: level, TimeFormat: textTimeFormat, NoColor: !isTerminal(w)})
 	}
 	if exporterEnabled("OTEL_LOGS_EXPORTER") {
 		exp, err := autoexport.NewLogExporter(ctx)

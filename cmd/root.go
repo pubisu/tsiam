@@ -23,7 +23,7 @@ func newRootCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.PersistentFlags().StringVarP(&configFile, "config", "c", "", "configuration file (default: $TSIAM_CONFIG, or tsiam.yaml, .toml, or .json in the current directory, ~/.config/tsiam, or /etc/tsiam)")
+	root.PersistentFlags().StringVarP(&configFile, "config", "c", "", "configuration file (default: $TSIAM_CONFIG, or tsiam.yaml, .toml, or .json in the current directory, ~/.config/tsiam or your OS's equivalent, or /etc/tsiam)")
 	root.AddCommand(
 		newServeCommand(&configFile),
 		newJWKSCommand(&configFile),

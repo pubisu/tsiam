@@ -113,6 +113,9 @@ func testConfig() *config.Config {
 			Claim:        config.DefaultClaim,
 			CallerClaim:  config.DefaultCallerClaim,
 			RateLimit:    60,
+			// The defaults
+			IncludeAddresses: true,
+			IncludeUser:      true,
 		},
 		Signing: config.Signing{Algorithms: []string{"ES256", "RS256"}, RSABits: 2048, Bucket: "mem://"},
 		Log:     config.Log{Level: "info", Format: "text"},
@@ -274,6 +277,20 @@ func TestTokenIdentityClaim(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, []any{map[string]any{"audiences": []any{audAWS}}}, identity["grants"], "only tsiam grants are included")
 	})
+}
+
+func TestTokenIdentityClaimWithoutPersonalData(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Issuer.IncludeAddresses = false
+		c.Issuer.IncludeUser = false
+	})
+	_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	assert.Equal(t, map[string]any{
+		"node_id":   "nWEB",
+		"node_name": "web.example.ts.net",
+		"host":      "web",
+		"tailnet":   "example.ts.net",
+	}, claims["tailscale"])
 }
 
 func TestTokenRequestBody(t *testing.T) {
@@ -654,6 +671,7 @@ func TestTokenNodeChecks(t *testing.T) {
 		{"other tailnet", func(h *harness) { h.node.Name = "web.other.ts.net" }, "foreign-node"},
 		{"expired key", func(h *harness) { h.node.KeyExpired = true }, "expired-node-key"},
 		{"key expiry passed", func(h *harness) { h.node.KeyExpiry = testNow }, "expired-node-key"},
+		{"key expires within a second", func(h *harness) { h.node.KeyExpiry = testNow.Add(999 * time.Millisecond) }, "expired-node-key"},
 		{"jailed", func(h *harness) { h.node.Jailed = true }, "restricted-node"},
 		{"PeerAPI only", func(h *harness) { h.node.PeerAPIOnly = true }, "restricted-node"},
 	}
@@ -749,6 +767,42 @@ func TestAccessLogAndTraces(t *testing.T) {
 			} else {
 				assert.Contains(t, logs, "funnelClient="+tc.funnel)
 			}
+		})
+	}
+}
+
+// Every refusal is logged with its reason and the caller's address, and has the security headers
+func TestRefusalsAreLogged(t *testing.T) {
+	const granted = `{"audience":"sts.amazonaws.com"}`
+	with := func(name string, value string) map[string]string {
+		return map[string]string{"Content-Type": "application/json", name: value}
+	}
+	for _, tc := range []struct {
+		name    string
+		method  string
+		path    string
+		body    string
+		headers map[string]string
+		status  int
+		want    string
+	}{
+		{"malformed body", http.MethodPost, PathToken, "{", jsonHeaders, http.StatusBadRequest, "problem=invalid-request"},
+		{"unknown algorithm", http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com","algorithm":"HS256"}`, jsonHeaders, http.StatusBadRequest, "problem=unknown-algorithm"},
+		{"browser", http.MethodPost, PathToken, granted, with("Origin", "https://evil.example.com"), http.StatusForbidden, "problem=browser-request"},
+		{"audience", http.MethodPost, PathToken, `{"audience":"https://api.example.com"}`, jsonHeaders, http.StatusForbidden, "problem=audience-not-granted"},
+		{"large body", http.MethodPost, PathToken, strings.Repeat("x", maxBodyBytes+1), jsonHeaders, http.StatusRequestEntityTooLarge, "problem=body-too-large"},
+		{"funnel to the token endpoint", http.MethodPost, PathToken, granted, with(hdrFunnel, "198.51.100.7"), http.StatusNotFound, "funnelClient=198.51.100.7"},
+		{"unknown path", http.MethodGet, "/token", "", nil, http.StatusNotFound, "request.path=/token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			rec := h.send(tc.method, tc.path, tc.body, tc.headers)
+			assert.Equal(t, tc.status, rec.Code)
+			assert.NotEmpty(t, rec.Header().Get("Strict-Transport-Security"))
+			assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+			logs := h.logs.String()
+			assert.Contains(t, logs, "request.ip="+testRemote)
+			assert.Contains(t, logs, tc.want)
 		})
 	}
 }

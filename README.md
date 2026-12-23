@@ -43,11 +43,13 @@ tsiam gives every node in a [Tailscale](https://tailscale.com) tailnet an identi
    TSIAM_TAILSCALE_AUTH_KEY=tskey-auth-... tsiam serve
    ```
 
-   Or with Docker, where every option can come from the environment:
+   Or with Docker, where every option can come from the environment. Keep the encryption key in a secret manager: without it, the stored signing keys can't be read.
 
    ```sh
+   export HPKE_KEY="$(docker run --rm ghcr.io/<owner>/tsiam:latest keygen)"
    docker run -d --name tsiam \
      -v tsiam-state:/var/lib/tsiam \
+     -e HPKE_KEY -e TSIAM_SIGNING_ENCRYPTION_KEY=hpke://env/HPKE_KEY \
      -e TSIAM_TAILSCALE_AUTH_KEY=tskey-auth-... \
      -e TSIAM_ISSUER_URL=https://oidc.example.com \
      -e TSIAM_ISSUER_AUDIENCES=sts.amazonaws.com,api://AzureADTokenExchange \
@@ -98,7 +100,7 @@ The configuration is read with [viper](https://github.com/spf13/viper) from thre
 | `issuer.subject` | `node_id` | `sub` claim: `node_id`, `node_name`, or `grant` |
 | `signing.algorithms` | `[RS256]` | One key per algorithm; the first is the default |
 | `signing.bucket` | | Where private keys are stored (required); `mem://` keeps them in memory |
-| `signing.encryption_key` | | `hpke://` key that encrypts stored keys |
+| `signing.encryption_key` | | Key that [encrypts stored keys](#encryption) (required, unless `signing.allow_unencrypted` is set) |
 | `publish.bucket` | | Where the discovery document and JWKS are written |
 | `tailscale.funnel` | `false` | Serve the discovery document and JWKS with Funnel |
 
@@ -238,6 +240,8 @@ Refusals are `*client.Error`, with the problem's status, name, title, and detail
 }
 ```
 
+Every relying party that gets a token can read these claims. Set `issuer.include_addresses: false` to leave out `addresses`, and `issuer.include_user: false` to leave out `user`, the login name of an untagged node's user.
+
 A token never outlives the Tailscale key of the node it was issued to.
 
 ### Workload authorization grants
@@ -355,7 +359,7 @@ Set `issuer.url` to the public HTTPS URL of a static host, and `publish.bucket` 
 
 The host must serve the files over HTTPS with a certificate from a public certificate authority. tsiam only writes the objects: make them readable with the bucket's policy or the CDN's settings.
 
-When the keys change, the published JWKS keeps the earlier public keys for one token lifetime, so tokens signed just before a restart still verify.
+When the keys change, the published JWKS keeps each earlier public key for `issuer.ttl` plus a minute, so tokens signed just before a restart still verify. Its `exp` member says when that ends, and more restarts don't extend it. To remove a stolen key at once, [revoke it](#replacing-keys).
 
 #### Cloudflare R2
 
@@ -510,19 +514,75 @@ OpenAI doesn't publish its list of algorithms, but its own guides use RS256, RS5
 
 ML-DSA keys appear in the JWKS, and relying parties that don't support them may reject the whole key set.
 
-`signing.encryption_key` encrypts keys before they're stored, with tsiam's gocloud.dev secrets driver for HPKE with ML-KEM. Create a key with `tsiam keygen`, and pass it as a file (`hpke:///path`) or an environment variable (`hpke://env/NAME`).
-
 With `signing.bucket: mem://`, keys never leave memory, and every start creates new ones. Combine it with `publish.bucket`, so relying parties get the new public keys. Run a single instance, because each instance would have its own keys.
 
-To rotate keys, delete their objects and restart tsiam.
+### Encryption
+
+`signing.encryption_key` encrypts keys before they're stored. tsiam doesn't start without it, unless the keys are in memory or `signing.allow_unencrypted` is `true`.
+
+| Key | `signing.encryption_key` |
+| --- | --- |
+| Created with `tsiam keygen`, in a file | `hpke:///etc/tsiam/encryption.key` |
+| Created with `tsiam keygen`, in an environment variable | `hpke://env/HPKE_KEY` |
+| [AWS KMS](https://gocloud.dev/howto/secrets/#aws) | `awskms:///alias/tsiam?region=us-east-1` |
+| [Google Cloud KMS](https://gocloud.dev/howto/secrets/#gcp) | `gcpkms://projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY` |
+
+`tsiam keygen` keys use HPKE with ML-KEM. With a KMS, the encryption key never leaves the service. tsiam needs permission to encrypt and decrypt with it, and finds its credentials as the cloud's own tools do.
+
+tsiam doesn't re-encrypt keys. To start encrypting stored keys, or to change the encryption key, [replace the signing keys](#replacing-keys) too.
+
+### Replacing keys
+
+To rotate a key, delete its object, such as `rs256.key`, and restart tsiam. It creates a new key, and `publish.bucket` keeps the earlier public key until its last tokens have expired. If relying parties have an uploaded JWKS, upload the new one.
+
+If a key may have been stolen, revoke it too, or its tokens stay valid for up to `issuer.ttl` plus a minute:
+
+1. Find the key's ID: tsiam logs it as `kid` when it loads the key.
+2. Add the ID to `signing.revoked_keys`.
+3. Delete the key's object, and restart tsiam. It logs `Removed revoked keys from the published JWKS`.
+
+Relying parties accept the stolen key until they fetch the JWKS again. tsiam allows caches to keep the published one for a minute, but relying parties can keep their own copy for longer. If they have an uploaded JWKS, upload the new one at once.
 
 ## Observability
 
-Logs go to stdout: text on a terminal, JSON otherwise (`log.format`). Metrics, traces, and logs are exported with OpenTelemetry when the standard variables are set, such as `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_METRICS_EXPORTER=otlp`. The `tsiam.tokens.issued` counter has `audience` and `algorithm` attributes, and `node` with `metrics.node_attribute`.
+Logs go to stdout: text on a terminal, JSON otherwise (`log.format`). Every token issued is logged with its `jti`, node, audience, and subject. Every request is logged with the caller's address (`request.ip`, and `funnelClient` through Funnel), and a refused one with the [name of the error](#errors) in `problem`. Requests to `/health` are left out, unless `log.health_checks` is set.
+
+The Tailscale node inside tsiam also uploads its own logs to Tailscale, which don't include tsiam's. Turn that off with `tailscale.upload_logs: false`. Tailscale can't give support for such a node, and a tailnet with [network flow logs](https://tailscale.com/kb/1219/network-flow-logs) refuses to connect it.
+
+Metrics, traces, and logs are exported with OpenTelemetry when the standard variables are set, such as `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_METRICS_EXPORTER=otlp`. The `tsiam.tokens.issued` counter has `audience` and `algorithm` attributes, and `node` with `metrics.node_attribute`.
+
+## US federal use
+
+tsiam isn't certified or authorized for federal use. This is what helps in a system that has to follow FIPS 140-3 and NIST SP 800-53, and what doesn't.
+
+**Tailscale is the main limit.** Tailscale [isn't FedRAMP authorized, and doesn't use a FIPS-validated module](https://tailscale.com/docs/reference/tailscale-fedramp-fips140). tsiam's own TLS protects tokens inside the tailnet's encryption, but Tailscale alone says which node is calling. No tsiam setting changes that, so whoever authorizes the system has to accept it.
+
+**Cryptography.** After `v0.1.1`, the images, the release binaries, and `make build` use the [Go Cryptographic Module v1.26.0](https://go.dev/doc/security/fips140) in FIPS 140-3 mode. It has [CMVP certificate #5581](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581), which lists the platforms it was tested on. `tsiam version` prints the module in use, and `serve` logs it as `fips140`. In this mode, clients that only support X25519 key exchange can't connect. `go install` builds without the module, and `GODEBUG=fips140=only` doesn't work, because the bucket library checks uploads with MD5.
+
+**Configuration.** Start from these options:
+
+```yaml
+tailscale:
+  upload_logs: false       # keep the node's logs out of Tailscale's cloud
+issuer:
+  include_addresses: false # tokens carry no more about the node than they need
+  include_user: false
+signing:
+  encryption_key: awskms:///alias/tsiam?region=us-gov-west-1
+log:
+  format: json
+```
+
+- Set `AWS_USE_FIPS_ENDPOINT=true` to reach AWS KMS and S3 through their [FIPS endpoints](https://docs.aws.amazon.com/sdkref/latest/guide/feature-endpoints.html).
+- Use services that your authorization covers for `signing.bucket`, `publish.bucket`, and the host at `issuer.url`. Don't use Funnel: its traffic passes through Tailscale's relays.
+- Collect tsiam's logs, and keep them as long as your policy says. tsiam doesn't store them.
+- Decide how often to [rotate the signing keys](#replacing-keys). tsiam doesn't do it on a schedule.
+
+**Post-quantum signatures.** NIST [deprecates RSA and ECDSA signatures after 2030, and disallows them after 2035](https://csrc.nist.gov/pubs/ir/8547/final), with earlier dates for some high-impact systems. tsiam can sign with ML-DSA, its replacement, once your relying parties accept it.
 
 ## Development
 
-Requires Go 1.27.
+Requires Go 1.27. `make` builds and tests in FIPS 140-3 mode; `GOFIPS140=off make test` turns that off. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ```sh
 make test         # unit tests

@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -75,6 +81,7 @@ func TestVersion(t *testing.T) {
 	out, _, err := run(t, t.Context(), "version")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(out, "tsiam "))
+	assert.Contains(t, out, "FIPS 140-3 module: "+buildinfo.FIPS140())
 }
 
 func TestHelp(t *testing.T) {
@@ -211,7 +218,8 @@ func startServe(t *testing.T, configPath string) *running {
 	require.NoError(t, err)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	r := &running{node: &fakeNode{ln: ln}, logs: &syncBuffer{}}
+	cert, pool := selfSigned(t)
+	r := &running{node: &fakeNode{ln: tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})}, logs: &syncBuffer{}}
 	prev := startNode
 	startNode = func(_ context.Context, opts tailnet.Options) (node, error) {
 		r.opts = opts
@@ -219,9 +227,12 @@ func startServe(t *testing.T, configPath string) *running {
 	}
 	t.Cleanup(func() { startNode = prev })
 	prevTransport := tokenTransport
-	tokenTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
-	}}
+	tokenTransport = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
+		},
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
+	}
 	t.Cleanup(func() { tokenTransport = prevTransport })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -250,9 +261,24 @@ func startServe(t *testing.T, configPath string) *running {
 	return r
 }
 
+// A certificate for the fake node, and a pool that trusts it
+func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{fakeName}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pool
+}
+
 func get(t *testing.T, path string) []byte {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+fakeName+path, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+fakeName+path, nil)
 	require.NoError(t, err)
 	resp, err := (&http.Client{Transport: tokenTransport}).Do(req)
 	require.NoError(t, err)
@@ -327,6 +353,8 @@ log:
 	assert.Contains(t, r.logs.String(), "Created a signing key")
 	assert.Equal(t, "worker-pool", r.opts.Hostname)
 	assert.Equal(t, filepath.Join(dir, "state"), r.opts.StateDir)
+	assert.False(t, r.opts.NoLogUpload)
+	assert.Contains(t, r.logs.String(), `"fips140":"`+buildinfo.FIPS140()+`"`)
 	assert.False(t, r.node.funnel)
 	// The documents are published under the issuer URL's path, and match what the node serves
 	published, err := os.ReadFile(filepath.Join(dir, "public", "tsiam", ".well-known", "jwks.json"))
@@ -338,7 +366,7 @@ log:
 	require.NoError(t, err)
 	assert.Contains(t, string(disc), `"issuer":"https://oidc.example.com/tsiam"`)
 	// The token command gets a token from the server
-	out, _, err := run(t, t.Context(), "token", "--server", "http://"+fakeName, "--audience", "sts.amazonaws.com")
+	out, _, err := run(t, t.Context(), "token", "--server", fakeName, "--audience", "sts.amazonaws.com")
 	require.NoError(t, err)
 	raw := strings.TrimSpace(out)
 	claims := jwt.MapClaims{}
@@ -358,7 +386,7 @@ log:
 	assert.Equal(t, "fleet", claims["sub"])
 	assert.Equal(t, "sts.amazonaws.com", claims["aud"])
 	// A GET request with the header, as Google Cloud's URL-sourced credentials send it
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+fakeName+"/v1/token?audience=sts.amazonaws.com&lifetime_seconds=60", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+fakeName+"/v1/token?audience=sts.amazonaws.com&lifetime_seconds=60", nil)
 	require.NoError(t, err)
 	req.Header.Set(server.HeaderRequest, "true")
 	resp, err := (&http.Client{Transport: tokenTransport}).Do(req)
@@ -417,6 +445,62 @@ publish:
 	require.NoError(t, r.stop())
 }
 
+// A stolen key is replaced, and leaves the published JWKS at once
+func TestServeRevokedKey(t *testing.T) {
+	dir := isolate(t)
+	configPath := writeConfig(t, dir, `
+tailscale:
+  upload_logs: false
+issuer:
+  url: https://oidc.example.com
+  audiences: [sts.amazonaws.com]
+signing:
+  algorithms: [ES256]
+  bucket: "`+fileURL(filepath.Join(dir, "keys"))+`"
+  allow_unencrypted: true
+publish:
+  bucket: "`+fileURL(filepath.Join(dir, "public"))+`"
+`)
+	jwksFile := filepath.Join(dir, "public", ".well-known", "jwks.json")
+	r := startServe(t, configPath)
+	assert.True(t, r.opts.NoLogUpload)
+	require.NoError(t, r.stop())
+	stolen := readJWKS(t, mustRead(t, jwksFile)).kids()
+	require.Len(t, stolen, 1)
+	t.Setenv("TSIAM_SIGNING_REVOKED_KEYS", stolen[0])
+	_, _, err := run(t, t.Context(), "-c", configPath, "serve")
+	require.ErrorContains(t, err, "delete the object es256.key", "tsiam doesn't sign with a revoked key")
+	require.NoError(t, os.Remove(filepath.Join(dir, "keys", "es256.key")))
+	r = startServe(t, configPath)
+	assert.Contains(t, r.logs.String(), "Removed revoked keys")
+	published := readJWKS(t, mustRead(t, jwksFile)).kids()
+	require.Len(t, published, 1)
+	assert.NotEqual(t, stolen, published)
+	require.NoError(t, r.stop())
+}
+
+func TestPublishedKeysExpire(t *testing.T) {
+	dir := isolate(t)
+	cfg := &config.Config{
+		// Earlier keys stay for two seconds
+		Issuer:  config.Issuer{URL: "https://oidc.example.com", TTL: 2*time.Second - retainMargin},
+		Publish: config.Publish{Bucket: fileURL(dir)},
+	}
+	jwksFile := filepath.Join(dir, ".well-known", "jwks.json")
+	log := slog.New(slog.DiscardHandler)
+	var cleanup func(context.Context)
+	for want := 1; want <= 2; want++ {
+		key, err := signing.GenerateKey("ES256", signing.GenerateOptions{})
+		require.NoError(t, err)
+		cleanup, err = publishDocuments(t.Context(), cfg, []*signing.Key{key}, log)
+		require.NoError(t, err)
+		require.Len(t, readJWKS(t, mustRead(t, jwksFile)).Keys, want)
+	}
+	require.NotNil(t, cleanup)
+	cleanup(t.Context())
+	assert.Len(t, readJWKS(t, mustRead(t, jwksFile)).Keys, 1)
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -433,6 +517,7 @@ issuer:
 signing:
   algorithms: [ES256, ES384]
   bucket: "`+fileURL(filepath.Join(dir, "keys"))+`"
+  allow_unencrypted: true
 `)
 	out, stderr, err := run(t, t.Context(), "-c", p, "jwks")
 	require.NoError(t, err)
@@ -588,6 +673,7 @@ func TestTokenCommand(t *testing.T) {
 			"--server x":                               "--audience",
 			"--server x --audience a --refresh":        "--output",
 			"--server ftp://x --audience a":            "invalid server",
+			"--server http://x --audience a":           "in the clear",
 			"--server x --audience a --timeout 0":      "--timeout",
 			"--server x --audience a --lifetime 30s":   "--lifetime",
 			"--server x --audience a --lifetime 90.5s": "--lifetime",
