@@ -4,19 +4,31 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
-  packages: write
-  id-token: write # OIDC token that signs the attestations
-  attestations: write # store the attestations
+permissions: {}
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   image:
+    needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # OIDC token that signs the attestation
+      attestations: write # store the attestation
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Runs with full privileges, so it's pinned like the actions. Dependabot doesn't update it.
+          driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -36,6 +48,8 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          # Dependabot doesn't update this image
+          sbom: generator=docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -49,9 +63,17 @@ jobs:
           create-storage-record: false # only organization-owned repositories have storage records
 
   binaries:
+    needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # create the release
+      id-token: write # OIDC token that signs the attestation
+      attestations: write # store the attestation
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -65,7 +87,11 @@ jobs:
             os="${target%/*}"; arch="${target#*/}"; ext=""
             [ "$os" = windows ] && ext=".exe"
             GOOS="$os" GOARCH="$arch" make build VERSION="$VERSION"
-            mv ".bin/tsiam" "dist/tsiam-${VERSION}-${os}-${arch}${ext}"
+            binary="dist/tsiam-${VERSION}-${os}-${arch}"
+            mv ".bin/tsiam" "${binary}${ext}"
+            # The SBOM lists the modules in the binary. The version is checked against Go's checksum database
+            go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0 bin \
+              -json -std -version "$VERSION" -output "${binary}.cdx.json" "${binary}${ext}"
           done
           (cd dist && sha256sum * > SHA256SUMS)
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
