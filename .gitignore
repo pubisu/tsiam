@@ -2,3 +2,4 @@
 /tsiam.yaml
 /tsnet/
 *.key
+.DS_Store
