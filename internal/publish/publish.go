@@ -62,7 +62,8 @@ func Open(ctx context.Context, bucketURL string, prefix string) (*Publisher, err
 func prepareFileBucket(u *url.URL) error {
 	// The files are public, so the directory is readable by everyone
 	dir := u.Path
-	if runtime.GOOS == "windows" {
+	// As fileblob does: file://./dir is relative to the working directory
+	if u.Host == "." || runtime.GOOS == "windows" {
 		dir = strings.TrimPrefix(dir, "/")
 	}
 	if dir != "" {

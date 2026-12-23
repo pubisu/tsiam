@@ -88,7 +88,8 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 
 func prepareFileBucket(u *url.URL) error {
 	dir := u.Path
-	if runtime.GOOS == "windows" {
+	// As fileblob does: file://./dir is relative to the working directory
+	if u.Host == "." || runtime.GOOS == "windows" {
 		dir = strings.TrimPrefix(dir, "/")
 	}
 	if dir != "" {

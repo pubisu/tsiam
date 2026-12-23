@@ -158,6 +158,13 @@ func TestFileBucket(t *testing.T) {
 	assert.ElementsMatch(t, []string{"jwks.json", "openid-configuration"}, names, "no metadata sidecar files")
 }
 
+func TestRelativeFileBucket(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, err := open(t, "file://./public/site", "").Publish(t.Context(), docs(t, newKey(t)), true)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join("public", "site", ".well-known", "jwks.json"))
+}
+
 func TestFileBucketDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

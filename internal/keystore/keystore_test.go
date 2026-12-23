@@ -145,6 +145,14 @@ func TestFileBucket(t *testing.T) {
 	}
 }
 
+func TestRelativeFileBucket(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, created, err := open(t, "file://./state/keys", "", "").LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
+	require.NoError(t, err)
+	assert.True(t, created)
+	assert.FileExists(t, filepath.Join("state", "keys", "es256.key"))
+}
+
 func TestFileBucketDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
