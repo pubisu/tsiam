@@ -15,10 +15,8 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, err)
 	es, err := signing.GenerateKey("ES256", signing.GenerateOptions{})
 	require.NoError(t, err)
-
 	docs, err := Build("https://oidc.example.com/tsiam", []string{"tailscale", "caller"}, []*signing.Key{rs, es})
 	require.NoError(t, err)
-
 	var disc map[string]any
 	require.NoError(t, json.Unmarshal(docs.Discovery, &disc))
 	assert.Equal(t, "https://oidc.example.com/tsiam", disc["issuer"])
@@ -28,7 +26,6 @@ func TestBuild(t *testing.T) {
 	assert.Equal(t, []any{"public"}, disc["subject_types_supported"])
 	assert.Equal(t, []any{"RS256", "ES256"}, disc["id_token_signing_alg_values_supported"])
 	assert.Subset(t, disc["claims_supported"], []any{"aud", "iat", "iss", "sub", "tailscale", "caller"})
-
 	var jwks struct {
 		Keys []signing.JWK `json:"keys"`
 	}

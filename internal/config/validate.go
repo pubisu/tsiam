@@ -36,7 +36,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	warn := func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) }
-
 	// tailscale
 	ts := &c.Tailscale
 	if !hostnameRE.MatchString(ts.Hostname) {
@@ -57,7 +56,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 	case (ts.IDToken != "" || ts.IDTokenFile != "" || ts.IDTokenAudience != "") && ts.ClientID == "":
 		fail("logging in with an ID token needs tailscale.client_id")
 	}
-
 	// issuer
 	is := &c.Issuer
 	if is.URL != "" {
@@ -119,7 +117,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 	if !is.RequireGrant {
 		warn("issuer.require_grant is false: every node in the tailnet can get tokens for every audience in issuer.audiences")
 	}
-
 	// signing
 	sg := &c.Signing
 	if len(sg.Algorithms) == 0 {
@@ -167,7 +164,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 			fail("signing.encryption_key must be an hpke:// URL, created with tsiam keygen")
 		}
 	}
-
 	// publish
 	pb := &c.Publish
 	if pb.Bucket != "" {
@@ -190,7 +186,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 	if pb.Prefix != "" && !strings.HasSuffix(pb.Prefix, "/") {
 		pb.Prefix += "/"
 	}
-
 	// Where relying parties find the keys: Funnel, or issuer.url
 	switch {
 	case is.URL == "" && !ts.Funnel:
@@ -200,7 +195,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 	case is.URL != "" && pb.Bucket == "":
 		warn("publish.bucket isn't set: make sure %s/.well-known/openid-configuration and %s/.well-known/jwks.json serve the output of tsiam jwks", is.URL, is.URL)
 	}
-
 	// log
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
@@ -212,7 +206,6 @@ func (c *Config) Validate() (warnings []string, err error) {
 	default:
 		fail("log.format must be auto, text, or json")
 	}
-
 	return warnings, errors.Join(errs...)
 }
 

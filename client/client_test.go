@@ -92,7 +92,6 @@ func startServer(t *testing.T) *httptest.Server {
 func TestTokenFromServer(t *testing.T) {
 	ts := startServer(t)
 	c := &client.Client{Server: ts.URL, HTTP: ts.Client()}
-
 	tok, err := c.Token(t.Context(), client.Request{Audience: audience, Lifetime: 2 * time.Minute})
 	require.NoError(t, err)
 	assert.Equal(t, audience, tok.Audience)
@@ -104,14 +103,12 @@ func TestTokenFromServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, audience, claims["aud"])
 	assert.Equal(t, "https://oidc.example.com", claims["iss"])
-
 	_, err = c.Token(t.Context(), client.Request{Audience: "sts.amazonaws.com"})
 	var refused *client.Error
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, http.StatusForbidden, refused.Status)
 	assert.Equal(t, "audience-not-granted", refused.Type)
 	assert.Contains(t, err.Error(), "tsiam refused the request (403)")
-
 	_, err = c.Token(t.Context(), client.Request{Audience: audience, Lifetime: 30 * time.Second})
 	require.ErrorContains(t, err, "at least 1m")
 }
@@ -298,22 +295,18 @@ func TestCached(t *testing.T) {
 	s := c.Cached(client.Request{Audience: audience})
 	first, err := s.Token(t.Context())
 	require.NoError(t, err)
-
 	f.advance(3 * time.Minute)
 	again, err := s.Token(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, first, again, "kept while it lasts")
-
 	f.advance(time.Minute + time.Second) // within a minute of its end
 	renewed, err := s.Token(t.Context())
 	require.NoError(t, err)
 	assert.NotEqual(t, first, renewed, "replaced near its end")
-
 	s.Forget(first) // not the one kept
 	kept, err := s.Token(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, renewed, kept)
-
 	s.Forget(renewed)
 	next, err := s.Token(t.Context())
 	require.NoError(t, err)
@@ -346,20 +339,17 @@ func TestTransport(t *testing.T) {
 		_, err = io.Copy(io.Discard, resp.Body)
 		require.NoError(t, errors.Join(err, resp.Body.Close()))
 	}
-
 	get("/")
 	mu.Lock()
 	assert.Equal(t, "Bearer jwt-1", auth)
 	assert.Empty(t, key)
 	mu.Unlock()
-
 	get("/refuse") // drops the token
 	get("/")
 	mu.Lock()
 	assert.Equal(t, "Bearer jwt-2", auth)
 	mu.Unlock()
 	assert.Equal(t, 2, f.count())
-
 	down := &client.Client{Server: "http://127.0.0.1:9"}
 	broken := &http.Client{Transport: &client.Transport{Token: down.Cached(client.Request{Audience: audience})}}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL, nil)

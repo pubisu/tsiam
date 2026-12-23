@@ -102,16 +102,13 @@ func TestLoadFormats(t *testing.T) {
 func TestLoadExplicitFile(t *testing.T) {
 	dir := isolate(t)
 	p := writeFile(t, dir, "custom.yaml", "tailscale:\n  hostname: from-file\n")
-
 	cfg, err := Load(LoadOptions{File: p})
 	require.NoError(t, err)
 	assert.Equal(t, "from-file", cfg.Tailscale.Hostname)
-
 	t.Setenv(EnvFile, p)
 	cfg, err = Load(LoadOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "from-file", cfg.Tailscale.Hostname)
-
 	_, err = Load(LoadOptions{File: filepath.Join(dir, "missing.yaml")})
 	require.Error(t, err)
 }
@@ -119,14 +116,11 @@ func TestLoadExplicitFile(t *testing.T) {
 func TestPrecedence(t *testing.T) {
 	dir := isolate(t)
 	p := writeFile(t, dir, "tsiam.yaml", "tailscale:\n  hostname: from-file\n  state_dir: /from/file\nlog:\n  level: warn\n")
-
 	t.Setenv("TSIAM_TAILSCALE_HOSTNAME", "from-env")
 	t.Setenv("TSIAM_LOG_LEVEL", "error")
-
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	AddFlags(fs)
 	require.NoError(t, fs.Parse([]string{"--hostname", "from-flag"}))
-
 	cfg, err := Load(LoadOptions{File: p, Flags: fs})
 	require.NoError(t, err)
 	assert.Equal(t, "from-flag", cfg.Tailscale.Hostname, "flags beat the environment")
@@ -142,7 +136,6 @@ func TestEnvironmentTypes(t *testing.T) {
 	t.Setenv("TSIAM_ISSUER_REQUIRE_GRANT", "false")
 	t.Setenv("TSIAM_ISSUER_RATE_LIMIT", "10")
 	t.Setenv("TSIAM_TAILSCALE_AUTH_KEY", "tskey-auth-x")
-
 	cfg, err := Load(LoadOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sts.amazonaws.com", "api://AzureADTokenExchange"}, cfg.Issuer.Audiences)
@@ -157,7 +150,6 @@ func TestUnknownOptions(t *testing.T) {
 	writeFile(t, dir, "tsiam.yaml", "issuer:\n  audience: typo\n")
 	_, err := Load(LoadOptions{})
 	require.ErrorContains(t, err, "audience")
-
 	writeFile(t, dir, "tsiam.yaml", "issuer: [not, a, map]\n")
 	_, err = Load(LoadOptions{})
 	require.Error(t, err)
@@ -266,7 +258,6 @@ func TestValidateURLParseErrors(t *testing.T) {
 	c.Issuer.URL = "https://oidc.example.com:port"
 	_, err := c.Validate()
 	require.ErrorContains(t, err, "issuer.url isn't a valid URL: invalid port")
-
 	// The cause is kept, but not the URL, which can hold credentials
 	c = valid()
 	c.Signing.Bucket = "s3://user:SECRET@bucket:port"
@@ -322,17 +313,14 @@ func TestValidateNormalizes(t *testing.T) {
 	assert.Equal(t, "https://oidc.example.com/tsiam", c.Issuer.URL)
 	assert.Equal(t, []string{"sts.amazonaws.com"}, c.Issuer.Audiences)
 	assert.Equal(t, "tsiam/", c.Publish.Prefix, "the publish prefix defaults to the issuer URL's path")
-
 	c.Publish.Prefix = "/custom"
 	_, err = c.Validate()
 	require.NoError(t, err)
 	assert.Equal(t, "custom/", c.Publish.Prefix)
-
 	c.Signing.Prefix = "/keys"
 	_, err = c.Validate()
 	require.NoError(t, err)
 	assert.Equal(t, "keys/", c.Signing.Prefix)
-
 	// "/" is the bucket's root, for issuers like https://storage.googleapis.com/BUCKET
 	c.Issuer.URL = "https://storage.googleapis.com/oidc-bucket"
 	c.Publish.Prefix = "/"
@@ -345,12 +333,10 @@ func TestExampleConfig(t *testing.T) {
 	example, err := filepath.Abs(filepath.Join("..", "..", "tsiam.example.yaml"))
 	require.NoError(t, err)
 	isolate(t)
-
 	cfg, err := Load(LoadOptions{File: example})
 	require.NoError(t, err)
 	_, err = cfg.Validate()
 	require.NoError(t, err)
-
 	// The example lists every option
 	data, err := os.ReadFile(example)
 	require.NoError(t, err)

@@ -67,17 +67,14 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 	}()
 	log := tel.Logger
 	slog.SetDefault(log)
-
 	log.Info("Starting tsiam", slog.String("version", buildinfo.Version), slog.String("config", cfg.File()))
 	for _, w := range warnings {
 		log.Warn(w)
 	}
-
 	keys, err := loadKeys(ctx, cfg, log)
 	if err != nil {
 		return err
 	}
-
 	var wg sync.WaitGroup
 	cleanupCtx, cancelCleanup := context.WithCancel(ctx)
 	defer wg.Wait()
@@ -91,7 +88,6 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 			wg.Go(func() { cleanup(cleanupCtx) })
 		}
 	}
-
 	idToken := cfg.Tailscale.IDToken
 	if cfg.Tailscale.IDTokenFile != "" {
 		data, err := os.ReadFile(cfg.Tailscale.IDTokenFile)
@@ -100,7 +96,6 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 		}
 		idToken = strings.TrimSpace(string(data))
 	}
-
 	joinCtx, cancel := context.WithTimeout(ctx, joinTimeout)
 	n, err := startNode(joinCtx, tailnet.Options{
 		Hostname:  cfg.Tailscale.Hostname,
@@ -124,7 +119,6 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 			err = errors.Join(err, fmt.Errorf("failed to leave the tailnet: %w", closeErr))
 		}
 	}()
-
 	issuerURL := cfg.Issuer.URL
 	if issuerURL == "" {
 		issuerURL = "https://" + n.Name()
@@ -133,7 +127,6 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 	if err != nil {
 		return err
 	}
-
 	ln, err := n.Listen(cfg.Tailscale.Funnel)
 	if err != nil {
 		return err
@@ -153,7 +146,6 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 		}
 		return err
 	}
-
 	log.Info("Serving",
 		slog.String("issuer", issuerURL),
 		slog.String("tokenEndpoint", "https://"+n.Name()+server.PathToken),
@@ -182,7 +174,6 @@ func jsonLogs(format string, out io.Writer) bool {
 func loadKeys(ctx context.Context, cfg *config.Config, log *slog.Logger) (keys []*signing.Key, err error) {
 	ctx, cancel := context.WithTimeout(ctx, keyTimeout)
 	defer cancel()
-
 	store, err := keystore.Open(ctx, keystore.Options{
 		BucketURL: cfg.Signing.Bucket,
 		Prefix:    cfg.Signing.Prefix,
@@ -197,7 +188,6 @@ func loadKeys(ctx context.Context, cfg *config.Config, log *slog.Logger) (keys [
 			err = errors.Join(err, fmt.Errorf("failed to close signing.bucket: %w", closeErr))
 		}
 	}()
-
 	keys = make([]*signing.Key, 0, len(cfg.Signing.Algorithms))
 	for _, alg := range cfg.Signing.Algorithms {
 		key, created, err := store.LoadOrCreate(ctx, alg, signing.GenerateOptions{RSABits: cfg.Signing.RSABits})
@@ -225,7 +215,6 @@ func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.K
 	if err != nil {
 		return nil, err
 	}
-
 	pubCtx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
 	pub, err := publish.Open(pubCtx, cfg.Publish.Bucket, cfg.Publish.Prefix)
@@ -239,7 +228,6 @@ func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.K
 		}
 		return nil
 	}
-
 	res, err := pub.Publish(pubCtx, docs, true)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to publish to publish.bucket: %w", err), closePub())
@@ -258,7 +246,6 @@ func publishDocuments(ctx context.Context, cfg *config.Config, keys []*signing.K
 	if res.Retained == 0 {
 		return nil, closePub()
 	}
-
 	return func(ctx context.Context) {
 		defer func() {
 			closeErr := closePub()

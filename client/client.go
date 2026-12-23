@@ -153,7 +153,6 @@ func (c *Client) Token(ctx context.Context, req Request) (_ Token, err error) {
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "application/json")
-
 	client := c.HTTP
 	if client == nil {
 		client = http.DefaultClient
@@ -172,11 +171,9 @@ func (c *Client) Token(ctx context.Context, req Request) (_ Token, err error) {
 	if err != nil {
 		return Token{}, fmt.Errorf("failed to read the token response: %w", err)
 	}
-
 	if resp.StatusCode != http.StatusOK {
 		return Token{}, responseError(resp, data)
 	}
-
 	var tok Token
 	err = json.Unmarshal(data, &tok)
 	if err != nil {

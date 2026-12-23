@@ -58,7 +58,6 @@ func TestObjectNames(t *testing.T) {
 	p := open(t, "mem://", "")
 	assert.Equal(t, ".well-known/openid-configuration", p.DiscoveryObject())
 	assert.Equal(t, ".well-known/jwks.json", p.JWKSObject())
-
 	p = open(t, "mem://", "tsiam/")
 	assert.Equal(t, "tsiam/.well-known/jwks.json", p.JWKSObject())
 }
@@ -67,16 +66,13 @@ func TestPublish(t *testing.T) {
 	p := open(t, "mem://", "")
 	k := newKey(t)
 	d := docs(t, k)
-
 	res, err := p.Publish(t.Context(), d, true)
 	require.NoError(t, err)
 	assert.Equal(t, Result{}, res)
-
 	for name, want := range map[string][]byte{p.DiscoveryObject(): d.Discovery, p.JWKSObject(): d.JWKS} {
 		got, err := p.bucket.ReadAll(t.Context(), name)
 		require.NoError(t, err)
 		assert.JSONEq(t, string(want), string(got))
-
 		attrs, err := p.bucket.Attributes(t.Context(), name)
 		require.NoError(t, err)
 		assert.Equal(t, "application/json", attrs.ContentType)
@@ -87,22 +83,18 @@ func TestPublish(t *testing.T) {
 func TestRetainPreviousKeys(t *testing.T) {
 	p := open(t, "mem://", "")
 	a, b := newKey(t), newKey(t)
-
 	_, err := p.Publish(t.Context(), docs(t, a), true)
 	require.NoError(t, err)
-
 	// A restart with a new key keeps the old one
 	res, err := p.Publish(t.Context(), docs(t, b), true)
 	require.NoError(t, err)
 	assert.Equal(t, Result{Retained: 1}, res)
 	assert.Equal(t, []string{b.ID(), a.ID()}, kids(t, p))
-
 	// Publishing the same key again doesn't duplicate it
 	res, err = p.Publish(t.Context(), docs(t, b), true)
 	require.NoError(t, err)
 	assert.Equal(t, Result{Retained: 1}, res)
 	assert.Equal(t, []string{b.ID(), a.ID()}, kids(t, p))
-
 	// Once old tokens have expired, only the current key remains
 	res, err = p.Publish(t.Context(), docs(t, b), false)
 	require.NoError(t, err)
@@ -112,7 +104,6 @@ func TestRetainPreviousKeys(t *testing.T) {
 
 func TestRetainLimits(t *testing.T) {
 	p := open(t, "mem://", "")
-
 	var previous []map[string]string
 	for i := range MaxRetainedKeys + 5 {
 		previous = append(previous, map[string]string{"kty": "EC", "kid": fmt.Sprintf("old-%d", i), "crv": "P-256", "x": "x", "y": "y"})
@@ -124,7 +115,6 @@ func TestRetainLimits(t *testing.T) {
 	data, err := json.Marshal(map[string]any{"keys": append([]any{"not an object", map[string]int{"kid": 1}}, toAny(previous)...)})
 	require.NoError(t, err)
 	require.NoError(t, p.bucket.WriteAll(t.Context(), p.JWKSObject(), data, nil))
-
 	k := newKey(t)
 	res, err := p.Publish(t.Context(), docs(t, k), true)
 	require.NoError(t, err)
@@ -159,7 +149,6 @@ func TestFileBucket(t *testing.T) {
 	p := open(t, "file://"+filepath.ToSlash(dir), "issuer/")
 	_, err := p.Publish(t.Context(), docs(t, newKey(t)), true)
 	require.NoError(t, err)
-
 	entries, err := os.ReadDir(filepath.Join(dir, "issuer", ".well-known"))
 	require.NoError(t, err)
 	names := make([]string, len(entries))
@@ -194,7 +183,6 @@ func TestFileBucketDefaults(t *testing.T) {
 func TestPublishDoesNotUseTempDir(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
-
 	p := open(t, "file://"+filepath.ToSlash(filepath.Join(dir, "site")), "")
 	k := newKey(t)
 	_, err := p.Publish(t.Context(), docs(t, k), true)

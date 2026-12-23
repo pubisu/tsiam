@@ -61,19 +61,16 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid bucket URL: %w", err)
 	}
-
 	if u.Scheme == "file" {
 		err = prepareFileBucket(u)
 		if err != nil {
 			return nil, err
 		}
 	}
-
 	bucket, err := blob.OpenBucket(ctx, u.String())
 	if err != nil {
 		return nil, fmt.Errorf("failed to open bucket: %w", err)
 	}
-
 	s := &Store{bucket: bucket, prefix: opts.Prefix}
 	if opts.KeeperURL != "" {
 		s.keeper, err = secrets.OpenKeeper(ctx, opts.KeeperURL)
@@ -100,7 +97,6 @@ func prepareFileBucket(u *url.URL) error {
 			return fmt.Errorf("failed to create key directory: %w", err)
 		}
 	}
-
 	q := u.Query()
 	// The sidecar metadata file would hold a hash of the key file
 	if !q.Has("metadata") {
@@ -143,7 +139,6 @@ func (s *Store) Load(ctx context.Context, alg string) (*signing.Key, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s signing key: %w", alg, err)
 	}
-
 	isJSON := bytes.HasPrefix(bytes.TrimSpace(data), []byte("{"))
 	switch {
 	case s.keeper == nil && !isJSON:
@@ -157,7 +152,6 @@ func (s *Store) Load(ctx context.Context, alg string) (*signing.Key, error) {
 		}
 	}
 	defer clear(data)
-
 	key, err := signing.ParseKey(data)
 	if err != nil {
 		return nil, err
@@ -175,7 +169,6 @@ func (s *Store) Save(ctx context.Context, key *signing.Key) error {
 		return fmt.Errorf("failed to encode signing key: %w", err)
 	}
 	defer clear(data)
-
 	opts := &blob.WriterOptions{
 		ContentType: "application/json",
 		IfNotExist:  true,
@@ -188,7 +181,6 @@ func (s *Store) Save(ctx context.Context, key *signing.Key) error {
 		}
 		opts.ContentType = "application/octet-stream"
 	}
-
 	err = s.bucket.WriteAll(ctx, s.ObjectName(key.Algorithm()), data, opts)
 	if gcerrors.Code(err) == gcerrors.FailedPrecondition {
 		return ErrExists
@@ -206,7 +198,6 @@ func (s *Store) LoadOrCreate(ctx context.Context, alg string, opts signing.Gener
 	if !errors.Is(err, ErrNotFound) {
 		return key, false, err
 	}
-
 	key, err = signing.GenerateKey(alg, opts)
 	if err != nil {
 		return nil, false, err

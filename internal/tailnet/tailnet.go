@@ -51,7 +51,6 @@ func Start(ctx context.Context, opts Options) (*Node, error) {
 		log = slog.Default()
 	}
 	log = log.With(slog.String("component", "tsnet"))
-
 	srv := &tsnet.Server{
 		Hostname:      opts.Hostname,
 		AuthKey:       opts.AuthKey,
@@ -67,7 +66,6 @@ func Start(ctx context.Context, opts Options) (*Node, error) {
 	if opts.Verbose {
 		srv.Logf = func(format string, args ...any) { log.Debug(fmt.Sprintf(format, args...)) }
 	}
-
 	// Stops the node after a failed start, keeping both errors
 	fail := func(err error) (*Node, error) {
 		closeErr := srv.Close()
@@ -76,7 +74,6 @@ func Start(ctx context.Context, opts Options) (*Node, error) {
 		}
 		return nil, err
 	}
-
 	err := srv.Start()
 	if err != nil {
 		return fail(fmt.Errorf("failed to start Tailscale node: %w", err))
@@ -95,7 +92,6 @@ func Start(ctx context.Context, opts Options) (*Node, error) {
 	if st.CurrentTailnet == nil || !st.CurrentTailnet.MagicDNSEnabled || len(st.CertDomains) == 0 {
 		return fail(errors.New("tailnet must have MagicDNS and HTTPS certificates enabled: see https://tailscale.com/kb/1153/enabling-https"))
 	}
-
 	return &Node{
 		srv:   srv,
 		lc:    lc,

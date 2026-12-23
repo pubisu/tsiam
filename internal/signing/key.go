@@ -35,7 +35,6 @@ func GenerateKey(alg string, opts GenerateOptions) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	var priv any
 	switch a.family {
 	case familyRSA, familyRSAPSS:
@@ -82,7 +81,6 @@ func newKey(a algorithm, priv any) (*Key, error) {
 	default:
 		return nil, fmt.Errorf("unsupported key type %T", priv)
 	}
-
 	pub, err := publicJWK(a, priv)
 	if err != nil {
 		return nil, err
@@ -155,7 +153,6 @@ func ParseKey(data []byte) (*Key, error) {
 		return nil, fmt.Errorf("signing key isn't valid base64: %w", err)
 	}
 	defer clear(der)
-
 	var priv any
 	if a.family == familyMLDSA {
 		priv, err = mldsa.NewPrivateKey(a.params, der)

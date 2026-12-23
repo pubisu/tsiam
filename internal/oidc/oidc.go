@@ -37,7 +37,6 @@ func Build(issuerURL string, claims []string, keys []*signing.Key) (Documents, e
 	for i, k := range keys {
 		algs[i] = k.Algorithm()
 	}
-
 	disc, err := json.Marshal(discovery{
 		Issuer:          issuerURL,
 		JWKSURI:         issuerURL + JWKSPath,

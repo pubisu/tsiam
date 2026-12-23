@@ -120,12 +120,10 @@ func (s *Server) handleTokenGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenRequest) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
-
 	if req.Algorithm != "" && !slices.Contains(s.issuer.Algorithms(), req.Algorithm) {
 		s.unknownAlgorithm(w, r)
 		return
 	}
-
 	id, err := s.whoIs(ctx, r.RemoteAddr)
 	if err != nil || id.NodeID == "" {
 		s.log.ErrorContext(ctx, "Could not identify the caller", slog.String("remoteAddr", r.RemoteAddr), slog.Any("error", err))
@@ -133,7 +131,6 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		return
 	}
 	log := s.log.With(slog.String("nodeId", id.NodeID), slog.String("nodeName", id.Name), slog.String("audience", req.Audience))
-
 	now := s.now()
 	switch {
 	case id.Shared || !authz.SameTailnet(id.Name, s.hostname):
@@ -149,7 +146,6 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probRestrictedNode)
 		return
 	}
-
 	if !slices.Contains(s.cfg.Issuer.Audiences, req.Audience) {
 		log.WarnContext(ctx, "Audience isn't in issuer.audiences")
 		s.writeProblem(w, r, probAudienceUnknown)
@@ -213,7 +209,6 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		}
 		typ = signing.TypeWAG
 	}
-
 	// A request can ask for a shorter lifetime, and tokens don't outlive the node's key
 	lifetime := s.cfg.Issuer.TTL
 	if req.LifetimeSeconds > 0 {
@@ -226,7 +221,6 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 	if req.Profile == ProfileWAG {
 		lifetime = min(lifetime, MaxWAGLifetime)
 	}
-
 	tok, err := s.issuer.Issue(signing.Request{
 		Algorithm: req.Algorithm,
 		Subject:   subject,
@@ -247,7 +241,6 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probInternal)
 		return
 	}
-
 	log.InfoContext(ctx, "Issued a token", slog.String("jti", tok.ID), slog.String("subject", subject), slog.String("algorithm", tok.Algorithm), slog.Time("expires", tok.ExpiresAt), slog.Any("claims", req.Claims), slog.String("profile", req.Profile))
 	attrs := []attribute.KeyValue{attribute.String("audience", req.Audience), attribute.String("algorithm", tok.Algorithm)}
 	if req.Profile != "" {
@@ -257,7 +250,6 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		attrs = append(attrs, attribute.String("node", id.Name))
 	}
 	s.issued.Add(ctx, 1, metric.WithAttributes(attrs...))
-
 	s.writeJSON(w, r, http.StatusOK, "application/json", TokenResponse{
 		Token:     tok.Raw,
 		Algorithm: tok.Algorithm,
@@ -309,7 +301,6 @@ func decodeTokenQuery(rawQuery string) (TokenRequest, *problem) {
 			return TokenRequest{}, &p
 		}
 	}
-
 	req := TokenRequest{Audience: q.Get("audience"), Algorithm: q.Get("algorithm"), Profile: q.Get("profile"), Scope: q.Get("scope")}
 	if v := q.Get("lifetime_seconds"); v != "" {
 		req.LifetimeSeconds, err = strconv.ParseInt(v, 10, 64)

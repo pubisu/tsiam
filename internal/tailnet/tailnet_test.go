@@ -29,7 +29,6 @@ func TestIdentityFromWhoIs(t *testing.T) {
 	require.Error(t, err)
 	_, err = identityFromWhoIs(&apitype.WhoIsResponse{})
 	require.Error(t, err)
-
 	expiry := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	caps := tailcfg.PeerCapMap{"github.com/pubisu/tsiam": []tailcfg.RawMessage{`{"audiences":["a"]}`}}
 	id, err := identityFromWhoIs(&apitype.WhoIsResponse{
@@ -58,7 +57,6 @@ func TestIdentityFromWhoIs(t *testing.T) {
 		CapMap:    caps,
 		KeyExpiry: expiry,
 	}, id)
-
 	id, err = identityFromWhoIs(&apitype.WhoIsResponse{
 		Node: &tailcfg.Node{StableID: "n2", Sharer: 7, Expired: true, IsJailed: true, UnsignedPeerAPIOnly: true},
 	})
@@ -75,13 +73,10 @@ func TestClassify(t *testing.T) {
 		assert.NoError(t, a.Close())
 		assert.NoError(t, b.Close())
 	})
-
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	assert.Equal(t, Conn{}, Classify(req), "requests without ConnContext are unknown")
-
 	req = req.WithContext(ConnContext(t.Context(), a))
 	assert.Equal(t, Conn{Known: true}, Classify(req))
-
 	client := netip.MustParseAddrPort("198.51.100.7:51000")
 	fc := &ipn.FunnelConn{Conn: a, Src: client}
 	for name, c := range map[string]net.Conn{
@@ -106,7 +101,6 @@ func TestTLSConfig(t *testing.T) {
 func TestTLSHandshakeUsesMLKEM(t *testing.T) {
 	cert := selfSigned(t)
 	cfg := TLSConfig(func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil })
-
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, ln.Close()) })
@@ -124,7 +118,6 @@ func TestTLSHandshakeUsesMLKEM(t *testing.T) {
 		}
 		serverErr <- errors.Join(tc.Handshake(), tc.Close())
 	}()
-
 	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // Self-signed test certificate
 	require.NoError(t, err)
 	assert.Equal(t, tls.X25519MLKEM768, conn.ConnectionState().CurveID)

@@ -99,12 +99,10 @@ Without --output, the key is printed to stdout, for example to keep it in a secr
 				return err
 			}
 			text = append(text, '\n')
-
 			if output == "" {
 				_, err = cmd.OutOrStdout().Write(text)
 				return err
 			}
-
 			err = writeSecretFile(output, text, force)
 			if err != nil {
 				return err

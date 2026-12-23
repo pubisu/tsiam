@@ -149,7 +149,6 @@ func (k *keeper) Encrypt(_ context.Context, plaintext []byte, opts *driver.Encry
 			return nil, err
 		}
 	}
-
 	kdf := suites[k.key.kem].kdf()
 	aead := hpke.AES256GCM()
 	header := make([]byte, 0, headerSize)
@@ -157,7 +156,6 @@ func (k *keeper) Encrypt(_ context.Context, plaintext []byte, opts *driver.Encry
 	header = binary.BigEndian.AppendUint16(header, k.key.priv.KEM().ID())
 	header = binary.BigEndian.AppendUint16(header, kdf.ID())
 	header = binary.BigEndian.AppendUint16(header, aead.ID())
-
 	sealed, err := hpke.Seal(k.key.priv.PublicKey(), kdf, aead, info(header), plaintext)
 	if err != nil {
 		return nil, fmt.Errorf("hpkekeeper: failed to encrypt: %w", err)
@@ -172,7 +170,6 @@ func (k *keeper) Decrypt(_ context.Context, ciphertext []byte, opts *driver.Decr
 			return nil, err
 		}
 	}
-
 	if len(ciphertext) < headerSize || !bytes.Equal(ciphertext[:4], magic) {
 		return nil, ErrMalformed
 	}
@@ -193,7 +190,6 @@ func (k *keeper) Decrypt(_ context.Context, ciphertext []byte, opts *driver.Decr
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
-
 	plaintext, err := hpke.Open(k.key.priv, kdf, aead, info(header), ciphertext[headerSize:])
 	if err != nil {
 		return nil, ErrDecrypt
@@ -227,7 +223,6 @@ func (URLOpener) OpenKeeperURL(_ context.Context, u *url.URL) (*secrets.Keeper, 
 	if u.RawQuery != "" {
 		return nil, errors.New("hpkekeeper: URL doesn't accept query parameters")
 	}
-
 	var text []byte
 	switch {
 	case u.Host == "env":
@@ -250,7 +245,6 @@ func (URLOpener) OpenKeeperURL(_ context.Context, u *url.URL) (*secrets.Keeper, 
 	default:
 		return nil, errors.New("hpkekeeper: use hpke:///path/to/key or hpke://env/NAME")
 	}
-
 	key, err := ParseKey(text)
 	if err != nil {
 		return nil, fmt.Errorf("hpkekeeper: %w", err)

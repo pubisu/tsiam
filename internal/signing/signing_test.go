@@ -54,7 +54,6 @@ func TestKeyRoundTrip(t *testing.T) {
 			assert.Equal(t, alg, k.Algorithm())
 			assert.NotEmpty(t, k.ID())
 			assert.NotNil(t, k.Public())
-
 			data, err := k.MarshalBinary()
 			require.NoError(t, err)
 			parsed, err := ParseKey(data)
@@ -67,12 +66,10 @@ func TestKeyRoundTrip(t *testing.T) {
 
 func TestJWKFields(t *testing.T) {
 	keys := testKeys(t)
-
 	rs := keys["RS256"].JWK()
 	assert.Equal(t, "RSA", rs.Kty)
 	assert.Equal(t, "AQAB", rs.E)
 	assert.NotEmpty(t, rs.N)
-
 	for alg, crv := range map[string]string{"ES256": "P-256", "ES384": "P-384", "ES512": "P-521"} {
 		ec := keys[alg].JWK()
 		assert.Equal(t, "EC", ec.Kty)
@@ -84,11 +81,9 @@ func TestJWKFields(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, x, size, "coordinates have the curve's full size")
 	}
-
 	ml := keys["ML-DSA-65"].JWK()
 	assert.Equal(t, "AKP", ml.Kty)
 	assert.NotEmpty(t, ml.Pub)
-
 	for alg, k := range keys {
 		j := k.JWK()
 		assert.Equal(t, "sig", j.Use, alg)
@@ -109,7 +104,6 @@ func TestThumbprintRFC7638(t *testing.T) {
 	tp, err := thumbprint(j)
 	require.NoError(t, err)
 	assert.Equal(t, "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", tp)
-
 	_, err = thumbprint(JWK{Kty: "oct"})
 	require.Error(t, err)
 }
@@ -118,7 +112,6 @@ func TestJWKS(t *testing.T) {
 	keys := testKeys(t)
 	data, err := JWKS(keys["RS256"], keys["ES256"], keys["ML-DSA-44"])
 	require.NoError(t, err)
-
 	var set struct {
 		Keys []map[string]any `json:"keys"`
 	}
@@ -142,13 +135,11 @@ func TestParseKeyErrors(t *testing.T) {
 	require.NoError(t, err)
 	smallDER, err := x509.MarshalPKCS8PrivateKey(smallRSA)
 	require.NoError(t, err)
-
 	stored := func(alg string, der []byte) []byte {
 		data, err := json.Marshal(storedKey{Alg: alg, Key: base64.StdEncoding.EncodeToString(der)})
 		require.NoError(t, err)
 		return data
 	}
-
 	tests := map[string][]byte{
 		"not JSON":          []byte("nope"),
 		"unknown algorithm": stored("HS256", ecDER),
@@ -174,14 +165,11 @@ func TestParseKeyErrorsKeepCause(t *testing.T) {
 	require.ErrorContains(t, err, "invalid JSON at byte")
 	assert.NotContains(t, err.Error(), "SECRET")
 	assert.NotContains(t, err.Error(), "'S'")
-
 	_, err = ParseKey([]byte(`{"alg":"ES256","key":12345}`))
 	require.ErrorContains(t, err, `JSON field "key" has the wrong type`)
 	assert.NotContains(t, err.Error(), "12345")
-
 	_, err = ParseKey([]byte(`{"alg":"ES256","key":"AAAA!!!!"}`))
 	require.ErrorContains(t, err, "illegal base64 data at input byte 4")
-
 	_, err = ParseKey([]byte(`{"alg":"ES256","key":"AAAA"}`))
 	require.ErrorContains(t, err, "signing key for ES256 is invalid: ")
 }
@@ -199,7 +187,6 @@ func TestIssueEveryAlgorithm(t *testing.T) {
 		t.Run(alg, func(t *testing.T) {
 			iss, err := NewIssuer(IssuerOptions{Issuer: "https://tsiam.example.ts.net", Claim: "tailscale", CallerClaim: "caller", Keys: []*Key{k}, Now: func() time.Time { return now }})
 			require.NoError(t, err)
-
 			tok, err := iss.Issue(Request{
 				Subject:  "node-1",
 				Audience: "sts.amazonaws.com",
@@ -210,14 +197,12 @@ func TestIssueEveryAlgorithm(t *testing.T) {
 			assert.Equal(t, alg, tok.Algorithm)
 			assert.Equal(t, k.ID(), tok.KeyID)
 			assert.Equal(t, now.Add(5*time.Minute), tok.ExpiresAt)
-
 			parsed, err := jwt.Parse(tok.Raw, func(t *jwt.Token) (any, error) {
 				return k.Public(), nil
 			}, jwt.WithValidMethods([]string{alg}), jwt.WithTimeFunc(func() time.Time { return now }), jwt.WithAudience("sts.amazonaws.com"), jwt.WithIssuer("https://tsiam.example.ts.net"))
 			require.NoError(t, err)
 			assert.Equal(t, k.ID(), parsed.Header["kid"])
 			assert.Equal(t, "JWT", parsed.Header["typ"])
-
 			claims, ok := parsed.Claims.(jwt.MapClaims)
 			require.True(t, ok)
 			assert.Equal(t, "sts.amazonaws.com", claims["aud"], "aud is a string, not an array")
@@ -235,17 +220,14 @@ func TestIssueAlgorithmSelection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"RS256", "ES256"}, iss.Algorithms())
 	assert.Len(t, iss.Keys(), 2)
-
 	req := Request{Subject: "s", Audience: "a", Lifetime: time.Minute}
 	tok, err := iss.Issue(req)
 	require.NoError(t, err)
 	assert.Equal(t, "RS256", tok.Algorithm)
-
 	req.Algorithm = "ES256"
 	tok, err = iss.Issue(req)
 	require.NoError(t, err)
 	assert.Equal(t, "ES256", tok.Algorithm)
-
 	req.Algorithm = "PS256"
 	_, err = iss.Issue(req)
 	require.ErrorIs(t, err, ErrUnknownAlgorithm)
@@ -342,7 +324,6 @@ func TestMLDSAMethodKeyChecks(t *testing.T) {
 	require.ErrorIs(t, err, jwt.ErrInvalidKeyType)
 	_, err = MLDSA65.Sign("x", keys["ML-DSA-44"].priv)
 	require.ErrorIs(t, err, jwt.ErrInvalidKey)
-
 	sig, err := MLDSA65.Sign("x", keys["ML-DSA-65"].priv)
 	require.NoError(t, err)
 	require.NoError(t, MLDSA65.Verify("x", sig, keys["ML-DSA-65"].Public()))

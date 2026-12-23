@@ -19,17 +19,14 @@ func TestKeyRoundTrip(t *testing.T) {
 			key, err := GenerateKey(kem)
 			require.NoError(t, err)
 			assert.Equal(t, kem, key.KEM())
-
 			text, err := key.MarshalText()
 			require.NoError(t, err)
 			assert.True(t, strings.HasPrefix(string(text), kem+":"))
-
 			parsed, err := ParseKey(append(text, '\n'))
 			require.NoError(t, err)
 			again, err := parsed.MarshalText()
 			require.NoError(t, err)
 			assert.Equal(t, text, again)
-
 			// A ciphertext from one copy of the key opens with the other
 			ct, err := NewKeeper(key).Encrypt(t.Context(), []byte("secret"))
 			require.NoError(t, err)
@@ -44,7 +41,6 @@ func TestGenerateKey(t *testing.T) {
 	key, err := GenerateKey("")
 	require.NoError(t, err)
 	assert.Equal(t, DefaultKEM, key.KEM())
-
 	_, err = GenerateKey("X25519")
 	require.ErrorContains(t, err, "unsupported KEM")
 }
@@ -69,20 +65,16 @@ func TestKeeper(t *testing.T) {
 	require.NoError(t, err)
 	k := NewKeeper(key)
 	t.Cleanup(func() { assert.NoError(t, k.Close()) })
-
 	plaintext := bytes.Repeat([]byte("signing key "), 400)
-
 	t.Run("round trip", func(t *testing.T) {
 		ct, err := k.Encrypt(t.Context(), plaintext)
 		require.NoError(t, err)
 		assert.True(t, bytes.HasPrefix(ct, []byte("TSH1")))
 		assert.NotContains(t, string(ct), "signing key")
-
 		pt, err := k.Decrypt(t.Context(), ct)
 		require.NoError(t, err)
 		assert.Equal(t, plaintext, pt)
 	})
-
 	t.Run("ciphertexts are randomized", func(t *testing.T) {
 		a, err := k.Encrypt(t.Context(), plaintext)
 		require.NoError(t, err)
@@ -90,7 +82,6 @@ func TestKeeper(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEqual(t, a, b)
 	})
-
 	t.Run("empty plaintext", func(t *testing.T) {
 		ct, err := k.Encrypt(t.Context(), nil)
 		require.NoError(t, err)
@@ -98,7 +89,6 @@ func TestKeeper(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, pt)
 	})
-
 	t.Run("tampering is detected", func(t *testing.T) {
 		ct, err := k.Encrypt(t.Context(), plaintext)
 		require.NoError(t, err)
@@ -110,7 +100,6 @@ func TestKeeper(t *testing.T) {
 			assert.Equal(t, gcerrors.InvalidArgument, gcerrors.Code(err))
 		}
 	})
-
 	t.Run("header is authenticated", func(t *testing.T) {
 		ct, err := k.Encrypt(t.Context(), plaintext)
 		require.NoError(t, err)
@@ -120,7 +109,6 @@ func TestKeeper(t *testing.T) {
 		_, err = k.Decrypt(t.Context(), tampered)
 		require.Error(t, err)
 	})
-
 	t.Run("another key can't decrypt", func(t *testing.T) {
 		ct, err := k.Encrypt(t.Context(), plaintext)
 		require.NoError(t, err)
@@ -129,7 +117,6 @@ func TestKeeper(t *testing.T) {
 		_, err = NewKeeper(other).Decrypt(t.Context(), ct)
 		require.ErrorContains(t, err, "decryption failed")
 	})
-
 	t.Run("a key for another KEM can't decrypt", func(t *testing.T) {
 		ct, err := k.Encrypt(t.Context(), plaintext)
 		require.NoError(t, err)
@@ -138,7 +125,6 @@ func TestKeeper(t *testing.T) {
 		_, err = NewKeeper(other).Decrypt(t.Context(), ct)
 		require.ErrorContains(t, err, "encrypted for KEM")
 	})
-
 	t.Run("malformed input", func(t *testing.T) {
 		for _, ct := range [][]byte{nil, []byte("TSH1"), []byte("{\"kty\":\"AKP\"}"), append([]byte("TSH1\x06\x47\x00\x01\xff\xff"), make([]byte, 64)...)} {
 			_, err := k.Decrypt(t.Context(), ct)
@@ -153,19 +139,15 @@ func TestOpenKeeperURL(t *testing.T) {
 	require.NoError(t, err)
 	text, err := key.MarshalText()
 	require.NoError(t, err)
-
 	ct, err := NewKeeper(key).Encrypt(t.Context(), []byte("hello"))
 	require.NoError(t, err)
-
 	open := func(t *testing.T, u string) (*secrets.Keeper, error) {
 		t.Helper()
 		return secrets.OpenKeeper(t.Context(), u)
 	}
-
 	t.Run("file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "encryption.key")
 		require.NoError(t, os.WriteFile(p, append(text, '\n'), 0o600))
-
 		k, err := open(t, "hpke://"+filepath.ToSlash(p))
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, k.Close()) })
@@ -173,7 +155,6 @@ func TestOpenKeeperURL(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "hello", string(pt))
 	})
-
 	t.Run("environment variable", func(t *testing.T) {
 		t.Setenv("TSIAM_TEST_HPKE_KEY", string(text))
 		k, err := open(t, "hpke://env/TSIAM_TEST_HPKE_KEY")
@@ -183,7 +164,6 @@ func TestOpenKeeperURL(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "hello", string(pt))
 	})
-
 	t.Run("errors", func(t *testing.T) {
 		t.Setenv("TSIAM_TEST_BAD_KEY", "MLKEM768-X25519:c2VjcmV0")
 		for u, want := range map[string]string{

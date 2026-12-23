@@ -38,31 +38,26 @@ func Defaults() map[string]any {
 		"tailscale.ephemeral":         false,
 		"tailscale.tags":              []string{},
 		"tailscale.funnel":            false,
-
-		"issuer.url":            "",
-		"issuer.audiences":      []string{},
-		"issuer.ttl":            5 * time.Minute,
-		"issuer.require_grant":  true,
-		"issuer.subject":        SubjectNodeID,
-		"issuer.claim":          DefaultClaim,
-		"issuer.caller_claim":   DefaultCallerClaim,
-		"issuer.include_grants": false,
-		"issuer.rate_limit":     60,
-
-		"signing.algorithms":     []string{signing.DefaultAlgorithm},
-		"signing.rsa_bits":       signing.DefaultRSABits,
-		"signing.bucket":         "",
-		"signing.prefix":         "",
-		"signing.encryption_key": "",
-
-		"publish.bucket": "",
-		"publish.prefix": "",
-
-		"log.level":         "info",
-		"log.format":        "auto",
-		"log.health_checks": false,
-
-		"metrics.node_attribute": false,
+		"issuer.url":                  "",
+		"issuer.audiences":            []string{},
+		"issuer.ttl":                  5 * time.Minute,
+		"issuer.require_grant":        true,
+		"issuer.subject":              SubjectNodeID,
+		"issuer.claim":                DefaultClaim,
+		"issuer.caller_claim":         DefaultCallerClaim,
+		"issuer.include_grants":       false,
+		"issuer.rate_limit":           60,
+		"signing.algorithms":          []string{signing.DefaultAlgorithm},
+		"signing.rsa_bits":            signing.DefaultRSABits,
+		"signing.bucket":              "",
+		"signing.prefix":              "",
+		"signing.encryption_key":      "",
+		"publish.bucket":              "",
+		"publish.prefix":              "",
+		"log.level":                   "info",
+		"log.format":                  "auto",
+		"log.health_checks":           false,
+		"metrics.node_attribute":      false,
 	}
 }
 
@@ -116,7 +111,6 @@ func Load(opts LoadOptions) (*Config, error) {
 	v.SetEnvPrefix(EnvPrefix)
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
-
 	if opts.Flags != nil {
 		for name, key := range flagKeys {
 			f := opts.Flags.Lookup(name)
@@ -129,7 +123,6 @@ func Load(opts LoadOptions) (*Config, error) {
 			}
 		}
 	}
-
 	file := opts.File
 	if file == "" {
 		file = os.Getenv(EnvFile)
@@ -151,7 +144,6 @@ func Load(opts LoadOptions) (*Config, error) {
 			return nil, fmt.Errorf("failed to read configuration file: %w", err)
 		}
 	}
-
 	var cfg Config
 	err := v.UnmarshalExact(&cfg)
 	if err != nil {

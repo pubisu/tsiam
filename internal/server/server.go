@@ -79,7 +79,6 @@ func New(opts Options) (*Server, error) {
 	case opts.WhoIs == nil:
 		return nil, errors.New("server needs a WhoIs function")
 	}
-
 	s := &Server{
 		cfg:      opts.Config,
 		hostname: opts.Hostname,
@@ -98,7 +97,6 @@ func New(opts Options) (*Server, error) {
 	if s.now == nil {
 		s.now = time.Now
 	}
-
 	meter := opts.Meter
 	if meter == nil {
 		meter = noop.NewMeterProvider().Meter("")
@@ -108,12 +106,10 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the token counter: %w", err)
 	}
-
 	s.docs, err = oidc.Build(s.issuer.URL(), []string{s.issuer.Claim(), s.issuer.CallerClaim()}, s.issuer.Keys())
 	if err != nil {
 		return nil, err
 	}
-
 	s.publicLimit = s.rateLimit(publicRatePerSecond, time.Second)
 	s.handler = s.routes()
 	return s, nil
@@ -137,7 +133,6 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET "+oidc.JWKSPath, s.publicLimit(s.serveDocument(s.docs.JWKS)))
 	mux.Handle("GET "+oidc.DiscoveryPath, s.publicLimit(s.serveDocument(s.docs.Discovery)))
 	mux.Handle("GET "+PathHealth, s.tailnetOnly(http.HandlerFunc(s.handleHealth)))
-
 	return chain(mux,
 		s.recoverPanics,
 		s.limitBody,
@@ -174,10 +169,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 	}
-
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
-
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -186,7 +179,6 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		return fmt.Errorf("server failed: %w", err)
 	case <-ctx.Done():
 	}
-
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	var shutdownErr error
@@ -198,7 +190,6 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			shutdownErr = fmt.Errorf("failed to close the server's connections: %w", closeErr)
 		}
 	}
-
 	// After Shutdown or Close, Serve returns http.ErrServerClosed
 	serveErr := <-errCh
 	if errors.Is(serveErr, http.ErrServerClosed) {

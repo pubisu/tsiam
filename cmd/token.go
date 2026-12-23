@@ -141,7 +141,6 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 		}
 		treq.Claims[name] = value
 	}
-
 	if !opts.Refresh {
 		tok, err := tokens.Token(ctx, treq)
 		if err != nil {
@@ -153,7 +152,6 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 		}
 		return writeTokenFile(opts.Output, tok.Token)
 	}
-
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	var current *client.Token
 	retry := 2 * time.Second
@@ -179,7 +177,6 @@ func runToken(ctx context.Context, opts tokenOptions, stdout io.Writer, stderr i
 			wait = max(time.Until(tok.ExpiresAt)/2, minRefreshInterval)
 			log.Info("Wrote a token", slog.String("file", opts.Output), slog.Time("expires", tok.ExpiresAt))
 		}
-
 		select {
 		case <-ctx.Done():
 			return nil

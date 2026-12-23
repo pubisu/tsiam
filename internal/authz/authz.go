@@ -141,7 +141,6 @@ func ParseGrant(raw tailcfg.RawMessage) (Grant, error) {
 	if !errors.Is(err, io.EOF) {
 		return g, errors.New("grant has data after the JSON object")
 	}
-
 	g.Subject = strings.TrimSpace(g.Subject)
 	switch {
 	case len(g.Subject) > MaxSubjectLength:
@@ -197,7 +196,6 @@ func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) De
 	if !ok {
 		return Decision{Allowed: !requireGrant}
 	}
-
 	var d Decision
 	for i, raw := range raws {
 		g, err := ParseGrant(raw)

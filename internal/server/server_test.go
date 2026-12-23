@@ -135,7 +135,6 @@ func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
 	}
 	_, err := cfg.Validate()
 	require.NoError(t, err)
-
 	es, rs := testKeys(t)
 	issuer, err := signing.NewIssuer(signing.IssuerOptions{
 		Issuer:      cfg.Issuer.URL,
@@ -145,7 +144,6 @@ func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
 		Now:         func() time.Time { return testNow },
 	})
 	require.NoError(t, err)
-
 	h := &harness{cfg: cfg, node: webNode(), reader: sdkmetric.NewManualReader()}
 	h.srv, err = New(Options{
 		Config:   cfg,
@@ -224,17 +222,14 @@ func TestToken(t *testing.T) {
 	h := newHarness(t, nil)
 	rec := h.token(`{"audience":"sts.amazonaws.com"}`)
 	resp, claims := verify(t, rec)
-
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, testRemote, h.lastArg)
-
 	assert.Equal(t, "ES256", resp.Algorithm, "the first algorithm is the default")
 	assert.Equal(t, audAWS, resp.Audience)
 	assert.Equal(t, "nWEB", resp.Subject)
 	assert.Equal(t, testNow, resp.IssuedAt)
 	assert.Equal(t, testNow.Add(5*time.Minute), resp.ExpiresAt)
-
 	assert.Equal(t, "nWEB", claims["sub"])
 	assert.Equal(t, audAWS, claims["aud"])
 	assert.Equal(t, map[string]any{
@@ -252,7 +247,6 @@ func TestTokenAlgorithm(t *testing.T) {
 	h := newHarness(t, nil)
 	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com","algorithm":"RS256"}`))
 	assert.Equal(t, "RS256", resp.Algorithm)
-
 	rec := h.token(`{"audience":"sts.amazonaws.com","algorithm":"PS256"}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Equal(t, "unknown-algorithm", problemType(t, rec))
@@ -270,7 +264,6 @@ func TestTokenIdentityClaim(t *testing.T) {
 		assert.NotContains(t, identity, "user")
 		assert.NotContains(t, claims, "tailscale")
 	})
-
 	t.Run("grants on request", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.IncludeGrants = true })
 		h.node.CapMap["example.com/other"] = []tailcfg.RawMessage{`{"secret":true}`}
@@ -313,7 +306,6 @@ func TestTokenRequestBody(t *testing.T) {
 			}
 		})
 	}
-
 	t.Run("chunked body over the limit", func(t *testing.T) {
 		h := newHarness(t, nil)
 		req := httptest.NewRequest(http.MethodPost, PathToken, strings.NewReader(`{"audience":"`+strings.Repeat("a", maxBodyBytes)+`"}`))
@@ -352,12 +344,10 @@ func TestTokenGet(t *testing.T) {
 	assert.Equal(t, "RS256", resp.Algorithm)
 	assert.Equal(t, audAWS, claims["aud"])
 	assert.Equal(t, testNow.Add(2*time.Minute), resp.ExpiresAt)
-
 	// URL-encoded audiences
 	assert.Equal(t, "audience-not-granted", problemType(t, h.getToken("audience=https%3A%2F%2Fapi.example.com")))
 	h.node.CapMap = grants(`{"audiences":["https://api.example.com"]}`)
 	verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com"))
-
 	tests := []struct {
 		name    string
 		query   string
@@ -381,7 +371,6 @@ func TestTokenGet(t *testing.T) {
 			assert.Equal(t, tt.want, problemType(t, rec))
 		})
 	}
-
 	t.Run("HEAD doesn't issue tokens", func(t *testing.T) {
 		rec := h.send(http.MethodHead, PathToken+"?audience=sts.amazonaws.com", "", map[string]string{HeaderRequest: "true"})
 		assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -401,7 +390,6 @@ func TestTokenLifetime(t *testing.T) {
 		assert.Equal(t, testNow.Add(want), resp.ExpiresAt, body)
 		assert.InDelta(t, float64(testNow.Add(want).Unix()), claims["exp"], 0, body)
 	}
-
 	for _, body := range []string{
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":59}`,
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":-1}`,
@@ -409,7 +397,6 @@ func TestTokenLifetime(t *testing.T) {
 		assert.Equal(t, "invalid-lifetime", problemType(t, h.token(body)), body)
 	}
 	assert.Equal(t, "invalid-request", problemType(t, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":90.5}`)))
-
 	// The node's key expiry still wins
 	h.node.KeyExpiry = testNow.Add(90 * time.Second)
 	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":120}`))
@@ -431,12 +418,10 @@ func TestTokenAuthorization(t *testing.T) {
 		h := newHarness(t, nil)
 		h.node.CapMap = nil
 		assert.Equal(t, "audience-not-granted", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
-
 		h = newHarness(t, func(c *config.Config) { c.Issuer.RequireGrant = false })
 		h.node.CapMap = nil
 		verify(t, h.token(`{"audience":"https://api.example.com"}`))
 	})
-
 	t.Run("subject from grants", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
 		h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com"],"subject":"fleet"}`)
@@ -444,7 +429,6 @@ func TestTokenAuthorization(t *testing.T) {
 		assert.Equal(t, "fleet", claims["sub"])
 		assert.Equal(t, "fleet", resp.Subject)
 	})
-
 	t.Run("conflicting subjects", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
 		h.node.CapMap = grants(
@@ -453,13 +437,11 @@ func TestTokenAuthorization(t *testing.T) {
 		)
 		assert.Equal(t, "ambiguous-subject", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
 	})
-
 	t.Run("subject from name", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectNodeName })
 		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
 		assert.Equal(t, "web.example.ts.net", claims["sub"])
 	})
-
 	t.Run("invalid grants are logged", func(t *testing.T) {
 		h := newHarness(t, nil)
 		h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com"],"role":"x"}`)
@@ -691,7 +673,6 @@ func TestTokenLifetimeCappedByKeyExpiry(t *testing.T) {
 func TestFunnel(t *testing.T) {
 	h := newHarness(t, nil)
 	funnel := map[string]string{hdrFunnel: "198.51.100.7", "Content-Type": "application/json", HeaderRequest: "true"}
-
 	assert.Equal(t, http.StatusOK, h.send(http.MethodGet, oidc.JWKSPath, "", funnel).Code)
 	assert.Equal(t, http.StatusOK, h.send(http.MethodHead, oidc.DiscoveryPath, "", funnel).Code)
 	for _, req := range [][2]string{
@@ -704,7 +685,6 @@ func TestFunnel(t *testing.T) {
 	} {
 		assert.Equal(t, http.StatusNotFound, h.send(req[0], req[1], `{"audience":"sts.amazonaws.com"}`, funnel).Code, req)
 	}
-
 	// Connections that ConnContext didn't see are treated like Funnel
 	unknown := map[string]string{hdrUnknown: "1", "Content-Type": "application/json"}
 	assert.Equal(t, http.StatusNotFound, h.send(http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, unknown).Code)
@@ -734,7 +714,6 @@ func TestKnownHost(t *testing.T) {
 func TestPublicEndpoints(t *testing.T) {
 	h := newHarness(t, nil)
 	es, rs := testKeys(t)
-
 	rec := h.send(http.MethodGet, oidc.JWKSPath, "", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "public, max-age=300", rec.Header().Get("Cache-Control"))
@@ -744,7 +723,6 @@ func TestPublicEndpoints(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &set))
 	assert.Equal(t, []signing.JWK{es.JWK(), rs.JWK()}, set.Keys)
-
 	rec = h.send(http.MethodGet, oidc.DiscoveryPath, "", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var doc map[string]any
@@ -753,7 +731,6 @@ func TestPublicEndpoints(t *testing.T) {
 	assert.Equal(t, testIssuer+"/.well-known/jwks.json", doc["jwks_uri"])
 	assert.Equal(t, []any{"ES256", "RS256"}, doc["id_token_signing_alg_values_supported"])
 	assert.Contains(t, doc["claims_supported"], "tailscale")
-
 	health := h.send(http.MethodGet, PathHealth, "", nil)
 	assert.Equal(t, http.StatusOK, health.Code)
 	assert.Equal(t, "ok\n", health.Body.String())
@@ -763,7 +740,6 @@ func TestPublicEndpoints(t *testing.T) {
 
 func TestRateLimits(t *testing.T) {
 	body := `{"audience":"sts.amazonaws.com"}`
-
 	t.Run("token requests per node", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.RateLimit = 2 })
 		for range 2 {
@@ -773,7 +749,6 @@ func TestRateLimits(t *testing.T) {
 		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
 		assert.Equal(t, "rate-limited", problemType(t, rec))
 	})
-
 	t.Run("a node's IPv4 and IPv6 addresses share a limit", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.RateLimit = 1 })
 		assert.Equal(t, http.StatusOK, h.token(body).Code)
@@ -785,14 +760,12 @@ func TestRateLimits(t *testing.T) {
 		h.srv.Handler().ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
 	})
-
 	t.Run("disabled", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.RateLimit = 0 })
 		for range 70 {
 			require.Equal(t, http.StatusOK, h.token(body).Code)
 		}
 	})
-
 	t.Run("public endpoints", func(t *testing.T) {
 		h := newHarness(t, nil)
 		for range publicRatePerSecond {
@@ -800,7 +773,6 @@ func TestRateLimits(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusTooManyRequests, h.send(http.MethodGet, oidc.DiscoveryPath, "", nil).Code)
 	})
-
 	t.Run("rejected Funnel requests count against the public limit", func(t *testing.T) {
 		h := newHarness(t, nil)
 		funnel := map[string]string{hdrFunnel: "198.51.100.7"}
@@ -832,7 +804,6 @@ func TestMetrics(t *testing.T) {
 		t.Fatal("tsiam.tokens.issued not found")
 		return 0, attribute.Set{}
 	}
-
 	h := newHarness(t, nil)
 	verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
 	n, attrs := sum(t, h)
@@ -844,7 +815,6 @@ func TestMetrics(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "ES256", v.AsString())
 	assert.False(t, attrs.HasValue("node"))
-
 	h = newHarness(t, func(c *config.Config) { c.Metrics.NodeAttribute = true })
 	verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
 	_, attrs = sum(t, h)
@@ -861,7 +831,6 @@ func TestRecoverPanics(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Equal(t, "internal-error", problemType(t, rec))
 	assert.Contains(t, h.logs.String(), "Panic while serving a request")
-
 	started := h.srv.recoverPanics(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte("partial"))
 		assert.NoError(t, err)
@@ -876,13 +845,11 @@ func TestServe(t *testing.T) {
 	h := newHarness(t, nil)
 	// With the real ConnContext, plain connections are tailnet connections
 	h.srv.classify = tailnet.Classify
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- h.srv.Serve(ctx, ln) }()
-
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ln.Addr().String()+PathHealth, nil)
 	require.NoError(t, err)
 	req.Host = testHost
@@ -892,7 +859,6 @@ func TestServe(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
 	cancel()
 	select {
 	case err := <-done:
@@ -908,7 +874,6 @@ func TestNewErrors(t *testing.T) {
 	require.NoError(t, err)
 	whoIs := func(context.Context, string) (tailnet.Identity, error) { return tailnet.Identity{}, nil }
 	cfg := testConfig()
-
 	for name, opts := range map[string]Options{
 		"no config":   {Hostname: testHost, Issuer: issuer, WhoIs: whoIs},
 		"no hostname": {Config: cfg, Issuer: issuer, WhoIs: whoIs},
@@ -936,7 +901,6 @@ func TestResponseErrors(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, internalErrorBody, string(body)+"\n")
 	})
-
 	t.Run("failed writes are logged", func(t *testing.T) {
 		h := newHarness(t, nil)
 		w := &brokenWriter{header: http.Header{}}
@@ -945,7 +909,6 @@ func TestResponseErrors(t *testing.T) {
 		assert.Contains(t, h.logs.String(), "Failed to send the response")
 		assert.Contains(t, h.logs.String(), "connection reset by peer")
 	})
-
 	t.Run("values that can't be encoded become internal errors", func(t *testing.T) {
 		h := newHarness(t, nil)
 		rec := httptest.NewRecorder()
@@ -954,7 +917,6 @@ func TestResponseErrors(t *testing.T) {
 		assert.Equal(t, "internal-error", problemType(t, rec))
 		assert.Contains(t, h.logs.String(), "Failed to encode a response")
 	})
-
 	t.Run("malformed Content-Type", func(t *testing.T) {
 		h := newHarness(t, nil)
 		rec := h.send(http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, map[string]string{"Content-Type": "application/json; charset"})

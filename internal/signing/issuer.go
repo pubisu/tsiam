@@ -130,7 +130,6 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 	case req.Lifetime < time.Second:
 		return Token{}, errors.New("token needs a lifetime of at least one second")
 	}
-
 	key := i.keys[0]
 	if req.Algorithm != "" {
 		key = nil
@@ -144,7 +143,6 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 			return Token{}, ErrUnknownAlgorithm
 		}
 	}
-
 	idBytes := make([]byte, 18)
 	_, err := rand.Read(idBytes)
 	if err != nil {
@@ -158,7 +156,6 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 		IssuedAt:  issuedAt,
 		ExpiresAt: issuedAt.Add(req.Lifetime.Truncate(time.Second)),
 	}
-
 	// aud is a single string: every relying party accepts that form
 	claims := jwt.MapClaims{
 		"iss":   i.issuer,
@@ -184,7 +181,6 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 	if req.Type != "" {
 		jt.Header["typ"] = req.Type
 	}
-
 	raw, err := jt.SignedString(key.priv)
 	if err != nil {
 		return Token{}, fmt.Errorf("failed to sign token: %w", err)

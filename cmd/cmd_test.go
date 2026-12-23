@@ -83,13 +83,11 @@ func TestHelp(t *testing.T) {
 	for _, s := range []string{"serve", "jwks", "token", "keygen", "version", "--config"} {
 		assert.Contains(t, out, s)
 	}
-
 	out, _, err = run(t, t.Context(), "serve", "--help")
 	require.NoError(t, err)
 	for _, s := range []string{"--hostname", "--state-dir", "--funnel", "--issuer-url", "--log-level", "--log-format"} {
 		assert.Contains(t, out, s)
 	}
-
 	_, _, err = run(t, t.Context(), "serve", "extra")
 	require.Error(t, err)
 	_, _, err = run(t, t.Context(), "nope")
@@ -104,14 +102,12 @@ func TestKeygen(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, hpkekeeper.DefaultKEM, key.KEM())
 	})
-
 	t.Run("file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "encryption.key")
 		_, stderr, err := run(t, t.Context(), "keygen", "--kem", "MLKEM1024", "-o", p)
 		require.NoError(t, err)
 		assert.Contains(t, stderr, "signing.encryption_key")
 		assert.Contains(t, stderr, "hpke://")
-
 		data, err := os.ReadFile(p)
 		require.NoError(t, err)
 		key, err := hpkekeeper.ParseKey(data)
@@ -122,21 +118,18 @@ func TestKeygen(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 		}
-
 		// The file isn't overwritten without --force
 		_, _, err = run(t, t.Context(), "keygen", "-o", p)
 		require.ErrorContains(t, err, "--force")
 		again, err := os.ReadFile(p)
 		require.NoError(t, err)
 		assert.Equal(t, data, again)
-
 		_, _, err = run(t, t.Context(), "keygen", "-o", p, "--force")
 		require.NoError(t, err)
 		replaced, err := os.ReadFile(p)
 		require.NoError(t, err)
 		assert.NotEqual(t, data, replaced)
 	})
-
 	t.Run("unknown KEM", func(t *testing.T) {
 		_, _, err := run(t, t.Context(), "keygen", "--kem", "X25519")
 		require.ErrorContains(t, err, "unsupported KEM")
@@ -147,11 +140,9 @@ func TestServeConfigErrors(t *testing.T) {
 	dir := isolate(t)
 	_, _, err := run(t, t.Context(), "serve", "--config", filepath.Join(dir, "missing.yaml"))
 	require.ErrorContains(t, err, "failed to read configuration file")
-
 	p := writeConfig(t, dir, "signing:\n  bucket: mem://\n")
 	_, _, err = run(t, t.Context(), "-c", p, "serve")
 	require.ErrorContains(t, err, "issuer.audiences")
-
 	_, _, err = run(t, t.Context(), "-c", p, "serve", "--log-format", "xml")
 	require.ErrorContains(t, err, "log.format", "flags reach the configuration")
 }
@@ -218,7 +209,6 @@ func startServe(t *testing.T, configPath string) *running {
 	require.NoError(t, err)
 	warnings, err := cfg.Validate()
 	require.NoError(t, err)
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	r := &running{node: &fakeNode{ln: ln}, logs: &syncBuffer{}}
@@ -228,13 +218,11 @@ func startServe(t *testing.T, configPath string) *running {
 		return r.node, nil
 	}
 	t.Cleanup(func() { startNode = prev })
-
 	prevTransport := tokenTransport
 	tokenTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
 	}}
 	t.Cleanup(func() { tokenTransport = prevTransport })
-
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, cfg, warnings, r.logs) }()
@@ -250,7 +238,6 @@ func startServe(t *testing.T, configPath string) *running {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-
 	r.stop = func() error {
 		cancel()
 		select {
@@ -318,7 +305,6 @@ func TestServeEndToEnd(t *testing.T) {
 	keyFile := filepath.Join(dir, "encryption.key")
 	_, _, err := run(t, t.Context(), "keygen", "-o", keyFile)
 	require.NoError(t, err)
-
 	configPath := writeConfig(t, dir, `
 tailscale:
   hostname: worker-pool
@@ -337,13 +323,11 @@ publish:
 log:
   format: json
 `)
-
 	r := startServe(t, configPath)
 	assert.Contains(t, r.logs.String(), "Created a signing key")
 	assert.Equal(t, "worker-pool", r.opts.Hostname)
 	assert.Equal(t, filepath.Join(dir, "state"), r.opts.StateDir)
 	assert.False(t, r.node.funnel)
-
 	// The documents are published under the issuer URL's path, and match what the node serves
 	published, err := os.ReadFile(filepath.Join(dir, "public", "tsiam", ".well-known", "jwks.json"))
 	require.NoError(t, err)
@@ -353,12 +337,10 @@ log:
 	disc, err := os.ReadFile(filepath.Join(dir, "public", "tsiam", ".well-known", "openid-configuration"))
 	require.NoError(t, err)
 	assert.Contains(t, string(disc), `"issuer":"https://oidc.example.com/tsiam"`)
-
 	// The token command gets a token from the server
 	out, _, err := run(t, t.Context(), "token", "--server", "http://"+fakeName, "--audience", "sts.amazonaws.com")
 	require.NoError(t, err)
 	raw := strings.TrimSpace(out)
-
 	claims := jwt.MapClaims{}
 	tok, err := jwt.NewParser(
 		jwt.WithValidMethods([]string{"RS256"}),
@@ -375,7 +357,6 @@ log:
 	assert.Equal(t, "RS256", tok.Header["alg"])
 	assert.Equal(t, "fleet", claims["sub"])
 	assert.Equal(t, "sts.amazonaws.com", claims["aud"])
-
 	// A GET request with the header, as Google Cloud's URL-sourced credentials send it
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+fakeName+"/v1/token?audience=sts.amazonaws.com&lifetime_seconds=60", nil)
 	require.NoError(t, err)
@@ -387,10 +368,8 @@ log:
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, time.Minute, got.ExpiresAt.Sub(got.IssuedAt))
-
 	require.NoError(t, r.stop())
 	assert.True(t, r.node.closed, "serve leaves the tailnet when it stops")
-
 	// The keys are stored encrypted, and the next start loads them
 	for _, name := range []string{"rs256.key", "es256.key"} {
 		stored, err := os.ReadFile(filepath.Join(dir, "keys", name))
@@ -418,11 +397,9 @@ publish:
   bucket: "`+fileURL(filepath.Join(dir, "public"))+`"
 `)
 	jwksFile := filepath.Join(dir, "public", ".well-known", "jwks.json")
-
 	// A published JWKS that isn't a key set is replaced, with a warning
 	require.NoError(t, os.MkdirAll(filepath.Dir(jwksFile), 0o755))
 	require.NoError(t, os.WriteFile(jwksFile, []byte("not json"), 0o600))
-
 	r := startServe(t, configPath)
 	assert.Contains(t, r.logs.String(), "Created a signing key in memory")
 	assert.Contains(t, r.logs.String(), "Replaced a published JWKS")
@@ -430,7 +407,6 @@ publish:
 	first := readJWKS(t, mustRead(t, jwksFile)).kids()
 	require.Len(t, first, 1)
 	require.NoError(t, r.stop())
-
 	// Every start creates a new key; the published JWKS keeps the earlier one for the tokens it signed
 	r = startServe(t, configPath)
 	second := readJWKS(t, mustRead(t, jwksFile)).kids()
@@ -463,15 +439,12 @@ signing:
 	set := readJWKS(t, []byte(out))
 	require.Len(t, set.Keys, 2)
 	assert.Contains(t, stderr, "Created a signing key")
-
 	again, _, err := run(t, t.Context(), "-c", p, "jwks")
 	require.NoError(t, err)
 	assert.Equal(t, set.kids(), readJWKS(t, []byte(again)).kids(), "the keys are created once")
-
 	out, _, err = run(t, t.Context(), "-c", p, "jwks", "--discovery")
 	require.NoError(t, err)
 	assert.Contains(t, out, `"jwks_uri": "https://oidc.example.com/.well-known/jwks.json"`)
-
 	t.Setenv("TSIAM_SIGNING_BUCKET", "mem://")
 	_, _, err = run(t, t.Context(), "-c", p, "jwks")
 	require.ErrorContains(t, err, "mem://")
@@ -507,14 +480,12 @@ func TestTokenCommand(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-
 	t.Run("stdout", func(t *testing.T) {
 		out, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "sts.amazonaws.com", "--algorithm", "ES256", "--lifetime", "2m")
 		require.NoError(t, err)
 		assert.Equal(t, "header.payload.sig\n", out)
 		assert.Equal(t, server.TokenRequest{Audience: "sts.amazonaws.com", Algorithm: "ES256", LifetimeSeconds: 120}, gotReq)
 	})
-
 	t.Run("environment", func(t *testing.T) {
 		t.Setenv("TSIAM_TOKEN_SERVER", srv.URL)
 		t.Setenv("TSIAM_TOKEN_AUDIENCE", "api://AzureADTokenExchange")
@@ -523,7 +494,6 @@ func TestTokenCommand(t *testing.T) {
 		assert.Equal(t, "header.payload.sig\n", out)
 		assert.Equal(t, "api://AzureADTokenExchange", gotReq.Audience)
 	})
-
 	t.Run("claims", func(t *testing.T) {
 		_, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "a", "--claim", "agent=researcher", "--claim", "run=4=2")
 		require.NoError(t, err)
@@ -556,7 +526,6 @@ func TestTokenCommand(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, entries, 1, "no temporary files are left behind")
 	})
-
 	t.Run("refresh", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "token.jwt")
 		ctx, cancel := context.WithCancel(t.Context())
@@ -574,13 +543,11 @@ func TestTokenCommand(t *testing.T) {
 			t.Fatal("token --refresh didn't stop")
 		}
 	})
-
 	t.Run("refused", func(t *testing.T) {
 		_, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "denied")
 		require.ErrorContains(t, err, "Not granted: ask an admin")
 		require.ErrorContains(t, err, "403")
 	})
-
 	t.Run("unexpected responses", func(t *testing.T) {
 		for name, tc := range map[string]struct {
 			status      int
@@ -610,13 +577,11 @@ func TestTokenCommand(t *testing.T) {
 			})
 		}
 	})
-
 	t.Run("unwritable output", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "missing-dir", "token.jwt")
 		_, _, err := run(t, t.Context(), "token", "--server", srv.URL, "--audience", "a", "-o", p)
 		require.ErrorContains(t, err, "failed to write the token file")
 	})
-
 	t.Run("option errors", func(t *testing.T) {
 		for args, want := range map[string]string{
 			"--audience a":                             "--server",

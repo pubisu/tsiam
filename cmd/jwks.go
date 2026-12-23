@@ -31,7 +31,6 @@ Upload it where a relying party accepts a key set instead of fetching it from th
 			if discovery && cfg.Issuer.URL == "" {
 				return errors.New("the discovery document needs issuer.url")
 			}
-
 			log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 			keys, err := loadKeys(cmd.Context(), cfg, log)
 			if err != nil {
@@ -41,7 +40,6 @@ Upload it where a relying party accepts a key set instead of fetching it from th
 			if err != nil {
 				return err
 			}
-
 			doc := docs.JWKS
 			if discovery {
 				doc = docs.Discovery

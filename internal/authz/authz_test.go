@@ -23,7 +23,6 @@ func TestParseGrant(t *testing.T) {
 	g, err := ParseGrant(` {"audiences":["a","b"],"subject":"  fleet  "} `)
 	require.NoError(t, err)
 	assert.Equal(t, Grant{Audiences: []string{"a", "b"}, Subject: "fleet"}, g)
-
 	for name, raw := range map[string]string{
 		"array":           `["a"]`,
 		"string":          `"a"`,
@@ -121,24 +120,20 @@ func TestAuthorize(t *testing.T) {
 		other := tailcfg.PeerCapMap{"example.com/other": []tailcfg.RawMessage{`{}`}}
 		assert.False(t, Authorize(other, "a", true).Allowed)
 	})
-
 	t.Run("grants that don't list the audience deny it, even when nodes without grants are allowed", func(t *testing.T) {
 		d := Authorize(grants(`{"audiences":["b"]}`), "a", false)
 		assert.False(t, d.Allowed)
 	})
-
 	t.Run("matching grant", func(t *testing.T) {
 		d := Authorize(grants(`{"audiences":["b"]}`, `{"audiences":["a"]}`), "a", true)
 		assert.True(t, d.Allowed)
 		assert.Empty(t, d.Subjects)
 		assert.Empty(t, d.Invalid)
 	})
-
 	t.Run("audiences match exactly", func(t *testing.T) {
 		assert.False(t, Authorize(grants(`{"audiences":["A"]}`), "a", true).Allowed)
 		assert.False(t, Authorize(grants(`{"audiences":["a "]}`), "a", true).Allowed)
 	})
-
 	t.Run("subjects from matching grants only, deduplicated and sorted", func(t *testing.T) {
 		d := Authorize(grants(
 			`{"audiences":["a"],"subject":"zeta"}`,
@@ -149,13 +144,11 @@ func TestAuthorize(t *testing.T) {
 		assert.True(t, d.Allowed)
 		assert.Equal(t, []string{"alpha", "zeta"}, d.Subjects)
 	})
-
 	t.Run("invalid grants are skipped and reported", func(t *testing.T) {
 		d := Authorize(grants(`{"audiences":["a"],"extra":1}`, `{"audiences":["a"]}`), "a", true)
 		assert.True(t, d.Allowed)
 		require.Len(t, d.Invalid, 1)
 		assert.Contains(t, d.Invalid[0].Error(), "grant 0")
-
 		d = Authorize(grants(`["a"]`), "a", false)
 		assert.False(t, d.Allowed, "a node with only invalid grants still has grants")
 	})

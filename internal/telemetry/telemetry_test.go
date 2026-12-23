@@ -25,17 +25,14 @@ func TestSetupJSON(t *testing.T) {
 	tel, err := Setup(t.Context(), Options{Level: "warn", JSON: true, Writer: &buf})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tel.Shutdown(context.Background())) }()
-
 	tel.Logger.Info("dropped")
 	tel.Logger.Warn("kept", slog.String("audience", "a"))
-
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	require.Len(t, lines, 1)
 	var rec map[string]any
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &rec))
 	assert.Equal(t, "kept", rec["msg"])
 	assert.Equal(t, "a", rec["audience"])
-
 	assert.NotNil(t, tel.Meter)
 	counter, err := tel.Meter.Int64Counter("test_counter")
 	require.NoError(t, err)
@@ -48,7 +45,6 @@ func TestSetupText(t *testing.T) {
 	tel, err := Setup(t.Context(), Options{Level: "debug", Writer: &buf})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, tel.Shutdown(context.Background())) })
-
 	tel.Logger.Debug("hello", slog.Int("n", 1))
 	out := buf.String()
 	assert.Contains(t, out, "hello")

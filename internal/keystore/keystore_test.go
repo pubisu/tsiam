@@ -54,25 +54,20 @@ func TestLoadOrCreate(t *testing.T) {
 			dir := t.TempDir()
 			s := open(t, fileURL(dir), "", keeper)
 			assert.Equal(t, encrypted, s.Encrypted())
-
 			_, err := s.Load(t.Context(), "ES256")
 			require.ErrorIs(t, err, ErrNotFound)
-
 			key, created, err := s.LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
 			require.NoError(t, err)
 			assert.True(t, created)
-
 			again, created, err := open(t, fileURL(dir), "", keeper).LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
 			require.NoError(t, err)
 			assert.False(t, created)
 			assert.Equal(t, key.ID(), again.ID())
-
 			// A second algorithm gets its own key
 			other, created, err := s.LoadOrCreate(t.Context(), "ML-DSA-44", signing.GenerateOptions{})
 			require.NoError(t, err)
 			assert.True(t, created)
 			assert.NotEqual(t, key.ID(), other.ID())
-
 			stored, err := os.ReadFile(filepath.Join(dir, "es256.key"))
 			require.NoError(t, err)
 			if encrypted {
@@ -93,7 +88,6 @@ func TestLoadChecksAlgorithm(t *testing.T) {
 	data, err := key.MarshalBinary()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "es384.key"), data, 0o600))
-
 	_, err = open(t, fileURL(dir), "", "").Load(t.Context(), "ES384")
 	require.ErrorContains(t, err, "holds a ES256 key")
 }
@@ -102,7 +96,6 @@ func TestLoadOrCreateRace(t *testing.T) {
 	dir := t.TempDir()
 	winner, err := signing.GenerateKey("ES256", signing.GenerateOptions{})
 	require.NoError(t, err)
-
 	s := open(t, fileURL(dir), "", "")
 	s.beforeSave = func() {
 		// Another instance saves its key first
@@ -120,10 +113,8 @@ func TestSaveDoesNotOverwrite(t *testing.T) {
 	require.NoError(t, err)
 	b, err := signing.GenerateKey("ES256", signing.GenerateOptions{})
 	require.NoError(t, err)
-
 	require.NoError(t, s.Save(t.Context(), a))
 	require.ErrorIs(t, s.Save(t.Context(), b), ErrExists)
-
 	loaded, err := s.Load(t.Context(), "ES256")
 	require.NoError(t, err)
 	assert.Equal(t, a.ID(), loaded.ID())
@@ -141,16 +132,13 @@ func TestFileBucket(t *testing.T) {
 	s := open(t, fileURL(dir), "", "")
 	_, _, err := s.LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
 	require.NoError(t, err)
-
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "no metadata sidecar files")
-
 	if runtime.GOOS != "windows" {
 		dirInfo, err := os.Stat(dir)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
-
 		fileInfo, err := os.Stat(filepath.Join(dir, "es256.key"))
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), fileInfo.Mode().Perm())
@@ -182,12 +170,10 @@ func TestFileBucketDefaults(t *testing.T) {
 func TestSaveDoesNotUseTempDir(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
-
 	s := open(t, fileURL(filepath.Join(dir, "keys")), "", "")
 	key, created, err := s.LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
 	require.NoError(t, err)
 	assert.True(t, created)
-
 	loaded, err := s.Load(t.Context(), "ES256")
 	require.NoError(t, err)
 	assert.Equal(t, key.ID(), loaded.ID())
@@ -201,21 +187,18 @@ func TestEncryptionMismatch(t *testing.T) {
 		_, _, err := open(t, fileURL(dir), "", keeper).LoadOrCreate(t.Context(), "ES256", signing.GenerateOptions{})
 		require.NoError(t, err)
 	}
-
 	t.Run("encrypted key without keeper", func(t *testing.T) {
 		dir := t.TempDir()
 		create(t, dir, keeper)
 		_, err := open(t, fileURL(dir), "", "").Load(t.Context(), "ES256")
 		require.ErrorContains(t, err, "is encrypted")
 	})
-
 	t.Run("unencrypted key with keeper", func(t *testing.T) {
 		dir := t.TempDir()
 		create(t, dir, "")
 		_, err := open(t, fileURL(dir), "", keeper).Load(t.Context(), "ES256")
 		require.ErrorContains(t, err, "isn't encrypted")
 	})
-
 	t.Run("wrong keeper key", func(t *testing.T) {
 		dir := t.TempDir()
 		create(t, dir, keeper)
@@ -227,10 +210,8 @@ func TestEncryptionMismatch(t *testing.T) {
 func TestOpenErrors(t *testing.T) {
 	_, err := Open(t.Context(), Options{BucketURL: "ftp://bucket"})
 	require.ErrorContains(t, err, "failed to open bucket")
-
 	_, err = Open(t.Context(), Options{BucketURL: "mem://", KeeperURL: "base64key://c2VjcmV0"})
 	require.ErrorContains(t, err, "failed to open keeper")
-
 	_, err = Open(t.Context(), Options{BucketURL: "mem://", KeeperURL: "hpke://env/TSIAM_TEST_UNSET"})
 	require.ErrorContains(t, err, "is not set")
 }

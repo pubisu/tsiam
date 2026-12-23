@@ -55,12 +55,10 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid log level %q: %w", opts.Level, err)
 	}
-
 	res, err := newResource(ctx)
 	if err != nil {
 		return nil, err
 	}
-
 	t := &Telemetry{}
 	defer func() {
 		if err == nil {
@@ -71,7 +69,6 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 			err = errors.Join(err, fmt.Errorf("failed to shut down telemetry: %w", shutdownErr))
 		}
 	}()
-
 	// Logs
 	w := opts.Writer
 	if w == nil {
@@ -94,7 +91,6 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 		handler = slog.NewMultiHandler(handler, levelFilter{level: level, Handler: otelslog.NewHandler(buildinfo.AppName, otelslog.WithLoggerProvider(lp))})
 	}
 	t.Logger = slog.New(handler)
-
 	// Metrics
 	mpOpts := []sdkmetric.Option{sdkmetric.WithResource(res)}
 	if exporterEnabled("OTEL_METRICS_EXPORTER") {
@@ -112,7 +108,6 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to start runtime metrics: %w", err)
 	}
-
 	// Traces
 	tpOpts := []sdktrace.TracerProviderOption{sdktrace.WithResource(res)}
 	if exporterEnabled("OTEL_TRACES_EXPORTER") {
@@ -126,7 +121,6 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 	t.shutdown = append(t.shutdown, tp.Shutdown)
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-
 	return t, nil
 }
 

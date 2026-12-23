@@ -71,7 +71,6 @@ func prepareFileBucket(u *url.URL) error {
 			return fmt.Errorf("failed to create the publish directory: %w", err)
 		}
 	}
-
 	q := u.Query()
 	// The sidecar metadata files would be served too
 	if !q.Has("metadata") {
@@ -122,7 +121,6 @@ func (p *Publisher) Publish(ctx context.Context, docs oidc.Documents, retain boo
 			return Result{}, err
 		}
 	}
-
 	err := p.write(ctx, p.JWKSObject(), jwks, jwksCacheControl)
 	if err != nil {
 		return Result{}, err
@@ -153,7 +151,6 @@ func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, R
 		}
 		seen[kid] = true
 	}
-
 	old, err := p.bucket.ReadAll(ctx, p.JWKSObject())
 	switch {
 	case gcerrors.Code(err) == gcerrors.NotFound:
@@ -166,7 +163,6 @@ func (p *Publisher) withPrevious(ctx context.Context, current []byte) ([]byte, R
 	if err != nil {
 		return current, Result{ReplacedInvalid: true}, nil //nolint:nilerr // An unreadable JWKS is replaced, and ReplacedInvalid reports it
 	}
-
 	var res Result
 	for _, k := range previous.Keys {
 		kid, err := keyID(k)
