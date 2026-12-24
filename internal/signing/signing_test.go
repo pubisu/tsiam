@@ -311,6 +311,26 @@ func TestIssueCallerClaim(t *testing.T) {
 	assert.NotContains(t, claims, "caller")
 }
 
+func TestIssueTopLevelClaims(t *testing.T) {
+	k := testKeys(t)["ES256"]
+	iss, err := NewIssuer(IssuerOptions{Issuer: "https://x", Claim: "node", CallerClaim: "caller", Keys: []*Key{k}})
+	require.NoError(t, err)
+	req := Request{Subject: "s", Audience: "a", Lifetime: time.Minute, Identity: "n", Caller: map[string]string{"team": "data"}, Nickname: "N", Scope: "x:read"}
+	req.Claims = map[string]string{"team": "data"}
+	tok, err := iss.Issue(req)
+	require.NoError(t, err)
+	claims := jwt.MapClaims{}
+	_, err = jwt.ParseWithClaims(tok.Raw, claims, func(*jwt.Token) (any, error) { return k.Public(), nil })
+	require.NoError(t, err)
+	assert.Equal(t, "data", claims["team"])
+	assert.Equal(t, map[string]any{"team": "data"}, claims["caller"], "it stays in the caller claim")
+	for _, name := range []string{"iss", "sub", "aud", "iat", "nbf", "exp", "jti", "node", "caller", "nickname", "scope"} {
+		req.Claims = map[string]string{name: "forged"}
+		_, err = iss.Issue(req)
+		require.ErrorContains(t, err, "already has the claim", name)
+	}
+}
+
 // A WAG has its own typ header, and a nickname when the request has one; other tokens are JWTs without one
 func TestIssueTypeAndNickname(t *testing.T) {
 	k := testKeys(t)["ES256"]

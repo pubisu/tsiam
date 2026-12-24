@@ -122,6 +122,8 @@ type Request struct {
 	Identity any
 	// Claims the caller set, for the caller claim; left out when empty
 	Caller map[string]string
+	// Claims at the top level, which can't replace the token's others
+	Claims map[string]string
 	// The typ header, such as TypeWAG; JWT when empty
 	Type string
 	// The nickname claim, a name to show, never to authorize by; left out when empty
@@ -197,6 +199,13 @@ func (i *Issuer) Issue(req Request) (Token, error) {
 	}
 	if req.Scope != "" {
 		claims["scope"] = req.Scope
+	}
+	for name, value := range req.Claims {
+		_, taken := claims[name]
+		if taken {
+			return Token{}, fmt.Errorf("token already has the claim %q", name)
+		}
+		claims[name] = value
 	}
 	jt := jwt.NewWithClaims(key.alg.method, claims)
 	jt.Header["kid"] = key.ID()

@@ -7,7 +7,11 @@
 // It can also let the node set claims of its own, in the caller claim, and
 // add some of them to the subject:
 //
-//	{"audiences": ["https://api.example.com"], "subject": "agentd", "claims": ["agent", "run"], "subject_claims": ["agent"]}
+//	{"audiences": ["https://api.example.com"], "subject": "agentd", "caller": ["agent", "run"], "subject_claims": ["agent"]}
+//
+// Or copy some of them to the top level of the token, for relying parties whose rules read only that:
+//
+//	{"audiences": ["https://auth.example.com"], "caller": ["agent_id", "team"], "claims": ["team"]}
 //
 // And the scopes a node may assert in a workload authorization grant's scope claim:
 //
@@ -55,6 +59,19 @@ const (
 	MaxScopeLength = 128
 )
 
+// Claims that relying parties take as the issuer's own word, or that mean something else already, so a grant can't let a
+// caller set them at the top level
+var reservedClaims = []string{
+	// JWT, and its header
+	"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "alg", "kid", "typ",
+	// OAuth
+	"scope", "scp", "client_id", "azp", "act", "may_act", "cnf", "authorization_details",
+	// OpenID Connect: how a user signed in, and who it is
+	"nonce", "auth_time", "acr", "amr", "at_hash", "c_hash", "sid", "name", "preferred_username", "email", "email_verified",
+	// WAGs: a name to show, and which of an issuer's customers the agent belongs to
+	"nickname", "tenant",
+}
+
 var (
 	// ErrSubjectConflict means the grants that allow an audience set different subjects, or different subject claims.
 	ErrSubjectConflict = errors.New("grants that allow the audience set different subjects")
@@ -69,9 +86,11 @@ type Grant struct {
 	Audiences []string `json:"audiences"`
 	Subject   string   `json:"subject,omitempty"`
 	// Names of the claims a request may set, in the caller claim
-	Claims []string `json:"claims,omitempty"`
+	Caller []string `json:"caller,omitempty"`
 	// Claims added to sub, in this order, as ":name:value", when the request sets them
 	SubjectClaims []string `json:"subject_claims,omitempty"`
+	// Which of the caller claims are also set at the top level of the token, when the request sets them
+	Claims []string `json:"claims,omitempty"`
 	// Scopes a request may assert in a WAG's scope claim
 	Scopes []string `json:"scopes,omitempty"`
 }
@@ -147,14 +166,14 @@ func ParseGrant(raw tailcfg.RawMessage) (Grant, error) {
 		return g, fmt.Errorf("grant subject is longer than %d bytes", MaxSubjectLength)
 	case validate.HasControlChars(g.Subject):
 		return g, errors.New("grant subject has control characters")
-	case len(g.Claims) > MaxClaims:
-		return g, fmt.Errorf("grant allows more than %d claims", MaxClaims)
+	case len(g.Caller) > MaxClaims:
+		return g, fmt.Errorf("grant allows more than %d caller claims", MaxClaims)
 	case len(g.Scopes) > MaxScopes:
 		return g, fmt.Errorf("grant allows more than %d scopes", MaxScopes)
 	}
-	for _, name := range g.Claims {
+	for _, name := range g.Caller {
 		if !ValidClaimName(name) {
-			return g, fmt.Errorf("grant claim %q isn't a valid claim name", name)
+			return g, fmt.Errorf("grant caller claim %q isn't a valid claim name", name)
 		}
 	}
 	for _, scope := range g.Scopes {
@@ -164,13 +183,28 @@ func ParseGrant(raw tailcfg.RawMessage) (Grant, error) {
 	}
 	for i, name := range g.SubjectClaims {
 		switch {
-		case !slices.Contains(g.Claims, name):
-			return g, fmt.Errorf("grant subject claim %q isn't one of its claims", name)
+		case !slices.Contains(g.Caller, name):
+			return g, fmt.Errorf("grant subject claim %q isn't one of its caller claims", name)
 		case slices.Contains(g.SubjectClaims[:i], name):
 			return g, fmt.Errorf("grant subject claim %q is repeated", name)
 		}
 	}
+	for i, name := range g.Claims {
+		switch {
+		case !slices.Contains(g.Caller, name):
+			return g, fmt.Errorf("grant claim %q isn't one of its caller claims", name)
+		case slices.Contains(g.Claims[:i], name):
+			return g, fmt.Errorf("grant claim %q is repeated", name)
+		case containsClaim(reservedClaims, name):
+			return g, fmt.Errorf("grant claim %q has a meaning of its own", name)
+		}
+	}
 	return g, nil
+}
+
+// Whether names has the claim, in any case: some JSON decoders, such as Go's, take "Sub" for "sub"
+func containsClaim(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(s string) bool { return strings.EqualFold(s, name) })
 }
 
 // Decision is the result of Authorize.
@@ -180,18 +214,21 @@ type Decision struct {
 	// Distinct subjects, sorted, from the grants that allow the audience
 	Subjects []string
 	// Claims a request may set, sorted: those the grants that allow the audience list
-	Claims []string
+	Caller []string
 	// Scopes a request may assert, sorted: those the grants that allow the audience list
 	Scopes []string
 	// Distinct lists of subject claims from the grants that allow the audience
 	SubjectClaims [][]string
+	// Claims to also set at the top level of the token, sorted: those the grants that allow the audience list
+	Claims []string
 	// Grants that couldn't be parsed and were skipped
 	Invalid []error
 }
 
 // Authorize decides whether a node with the capability map may request the audience.
 // A node with no tsiam grants is allowed only if requireGrant is false.
-func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) Decision {
+// Grants can't put a claim at the top level under one of the names in taken, those of the claims tsiam adds itself.
+func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool, taken ...string) Decision {
 	raws, ok := capMap[Capability]
 	if !ok {
 		return Decision{Allowed: !requireGrant}
@@ -199,6 +236,11 @@ func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) De
 	var d Decision
 	for i, raw := range raws {
 		g, err := ParseGrant(raw)
+		for _, name := range g.Claims {
+			if err == nil && containsClaim(taken, name) {
+				err = fmt.Errorf("grant claim %q is one that tsiam sets", name)
+			}
+		}
 		if err != nil {
 			d.Invalid = append(d.Invalid, fmt.Errorf("grant %d: %w", i, err))
 			continue
@@ -210,14 +252,19 @@ func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) De
 		if g.Subject != "" && !slices.Contains(d.Subjects, g.Subject) {
 			d.Subjects = append(d.Subjects, g.Subject)
 		}
-		for _, name := range g.Claims {
-			if !slices.Contains(d.Claims, name) {
-				d.Claims = append(d.Claims, name)
+		for _, name := range g.Caller {
+			if !slices.Contains(d.Caller, name) {
+				d.Caller = append(d.Caller, name)
 			}
 		}
 		for _, scope := range g.Scopes {
 			if !slices.Contains(d.Scopes, scope) {
 				d.Scopes = append(d.Scopes, scope)
+			}
+		}
+		for _, name := range g.Claims {
+			if !slices.Contains(d.Claims, name) {
+				d.Claims = append(d.Claims, name)
 			}
 		}
 		same := func(s []string) bool { return slices.Equal(s, g.SubjectClaims) }
@@ -226,8 +273,9 @@ func Authorize(capMap tailcfg.PeerCapMap, audience string, requireGrant bool) De
 		}
 	}
 	slices.Sort(d.Subjects)
-	slices.Sort(d.Claims)
+	slices.Sort(d.Caller)
 	slices.Sort(d.Scopes)
+	slices.Sort(d.Claims)
 	return d
 }
 

@@ -71,7 +71,7 @@ func startServer(t *testing.T) *httptest.Server {
 				IP4:    "100.64.1.2",
 				Tags:   []string{"tag:agentd"},
 				CapMap: tailcfg.PeerCapMap{buildinfo.Capability: []tailcfg.RawMessage{
-					`{"audiences":["` + audience + `"],"claims":["agent","run"],"subject_claims":["agent"],"scopes":["inference"]}`,
+					`{"audiences":["` + audience + `"],"caller":["agent","run"],"subject_claims":["agent"],"scopes":["inference"]}`,
 				}},
 			}, nil
 		},

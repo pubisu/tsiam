@@ -42,24 +42,49 @@ func TestParseGrant(t *testing.T) {
 	}
 }
 
-func TestParseGrantClaims(t *testing.T) {
-	g, err := ParseGrant(`{"audiences":["a"],"subject":"agentd","claims":["agent","run","x.y-z_1"],"subject_claims":["agent"]}`)
+func TestParseGrantCaller(t *testing.T) {
+	g, err := ParseGrant(`{"audiences":["a"],"subject":"agentd","caller":["agent","run","x.y-z_1"],"subject_claims":["agent"]}`)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"agent", "run", "x.y-z_1"}, g.Claims)
+	assert.Equal(t, []string{"agent", "run", "x.y-z_1"}, g.Caller)
 	assert.Equal(t, []string{"agent"}, g.SubjectClaims)
 	many := `"c0"` + strings.Repeat(`,"c"`, MaxClaims)
 	for name, raw := range map[string]string{
-		"invalid name":              `{"audiences":["a"],"claims":["a b"]}`,
-		"empty name":                `{"audiences":["a"],"claims":[""]}`,
-		"long name":                 `{"audiences":["a"],"claims":["` + strings.Repeat("n", MaxClaimNameLength+1) + `"]}`,
-		"too many":                  `{"audiences":["a"],"claims":[` + many + `]}`,
-		"subject claim not a claim": `{"audiences":["a"],"claims":["run"],"subject_claims":["agent"]}`,
-		"subject claim repeated":    `{"audiences":["a"],"claims":["agent"],"subject_claims":["agent","agent"]}`,
-		"claims not strings":        `{"audiences":["a"],"claims":[1]}`,
+		"invalid name":                     `{"audiences":["a"],"caller":["a b"]}`,
+		"empty name":                       `{"audiences":["a"],"caller":[""]}`,
+		"long name":                        `{"audiences":["a"],"caller":["` + strings.Repeat("n", MaxClaimNameLength+1) + `"]}`,
+		"too many":                         `{"audiences":["a"],"caller":[` + many + `]}`,
+		"subject claim not a caller claim": `{"audiences":["a"],"caller":["run"],"subject_claims":["agent"]}`,
+		"subject claim repeated":           `{"audiences":["a"],"caller":["agent"],"subject_claims":["agent","agent"]}`,
+		"claims not strings":               `{"audiences":["a"],"caller":[1]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseGrant(tailcfg.RawMessage(raw))
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestParseGrantClaims(t *testing.T) {
+	g, err := ParseGrant(`{"audiences":["a"],"caller":["agent_id","team","aud_tenant"],"subject_claims":["agent_id"],"claims":["team","aud_tenant","agent_id"]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team", "aud_tenant", "agent_id"}, g.Claims)
+	for name, tt := range map[string]struct{ raw, want string }{
+		"not a caller claim": {`{"audiences":["a"],"caller":["run"],"claims":["team"]}`, "isn't one of its caller claims"},
+		"repeated":           {`{"audiences":["a"],"caller":["team"],"claims":["team","team"]}`, "is repeated"},
+		"not strings":        {`{"audiences":["a"],"caller":["team"],"claims":[1]}`, "grant is invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseGrant(tailcfg.RawMessage(tt.raw))
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+	// In any case, as some JSON decoders ignore it
+	for _, name := range append([]string{"Sub", "AUD", "Scope"}, reservedClaims...) {
+		t.Run("reserved "+name, func(t *testing.T) {
+			_, err := ParseGrant(tailcfg.RawMessage(`{"audiences":["a"],"caller":["` + name + `"],"claims":["` + name + `"]}`))
+			require.ErrorContains(t, err, "has a meaning of its own")
+			_, err = ParseGrant(tailcfg.RawMessage(`{"audiences":["a"],"caller":["` + name + `"]}`))
+			require.NoError(t, err, "in the caller claim, any name will do")
 		})
 	}
 }
@@ -154,29 +179,63 @@ func TestAuthorize(t *testing.T) {
 	})
 	t.Run("claims from matching grants only, deduplicated and sorted", func(t *testing.T) {
 		d := Authorize(grants(
-			`{"audiences":["a"],"claims":["run","agent"]}`,
-			`{"audiences":["a"],"claims":["agent","person"]}`,
-			`{"audiences":["b"],"claims":["secret"]}`,
+			`{"audiences":["a"],"caller":["run","agent"]}`,
+			`{"audiences":["a"],"caller":["agent","person"]}`,
+			`{"audiences":["b"],"caller":["secret"]}`,
 		), "a", true)
 		assert.True(t, d.Allowed)
-		assert.Equal(t, []string{"agent", "person", "run"}, d.Claims)
+		assert.Equal(t, []string{"agent", "person", "run"}, d.Caller)
 		assert.Len(t, d.SubjectClaims, 1, "neither grant has subject claims")
 	})
 	t.Run("no claims without grants", func(t *testing.T) {
 		d := Authorize(nil, "a", false)
 		assert.True(t, d.Allowed)
-		assert.Empty(t, d.Claims)
+		assert.Empty(t, d.Caller)
 		assert.Empty(t, d.SubjectClaims)
+	})
+	t.Run("claims from matching grants only, deduplicated and sorted", func(t *testing.T) {
+		d := Authorize(grants(
+			`{"audiences":["a"],"caller":["team","agent"],"claims":["team"]}`,
+			`{"audiences":["a"],"caller":["team","env"],"claims":["team","env"]}`,
+			`{"audiences":["a"],"caller":["run"]}`,
+			`{"audiences":["b"],"caller":["secret"],"claims":["secret"]}`,
+		), "a", true, "tailscale", "caller")
+		assert.Empty(t, d.Invalid)
+		assert.Equal(t, []string{"env", "team"}, d.Claims)
+	})
+	// Before v0.2.0, a grant's claims were what caller lists now
+	t.Run("a grant with the earlier claims is skipped, next to one with caller", func(t *testing.T) {
+		const earlier = `{"audiences":["a"],"subject":"agentd","claims":["agent","run"],"subject_claims":["agent"]}`
+		d := Authorize(grants(earlier), "a", false)
+		assert.False(t, d.Allowed)
+		require.Len(t, d.Invalid, 1)
+		d = Authorize(grants(earlier, `{"audiences":["a"],"subject":"agentd","caller":["agent","run"],"subject_claims":["agent"]}`), "a", true)
+		assert.True(t, d.Allowed)
+		require.Len(t, d.Invalid, 1)
+		assert.Equal(t, []string{"agent", "run"}, d.Caller)
+		assert.Empty(t, d.Claims)
+		assert.Equal(t, [][]string{{"agent"}}, d.SubjectClaims)
+	})
+	t.Run("claims can't be the ones tsiam sets", func(t *testing.T) {
+		for _, name := range []string{"node", "work", "Work"} {
+			g := grants(`{"audiences":["a"],"caller":["` + name + `"],"claims":["` + name + `"]}`)
+			d := Authorize(g, "a", false, "node", "work")
+			assert.False(t, d.Allowed, "the grant is skipped")
+			require.Len(t, d.Invalid, 1)
+			require.ErrorContains(t, d.Invalid[0], "is one that tsiam sets")
+			assert.Empty(t, d.Claims)
+			assert.True(t, Authorize(g, "a", false, "tailscale", "caller").Allowed, "under other names, it's allowed")
+		}
 	})
 	t.Run("distinct subject claims", func(t *testing.T) {
 		d := Authorize(grants(
-			`{"audiences":["a"],"claims":["agent","run"],"subject_claims":["agent"]}`,
-			`{"audiences":["a"],"claims":["agent"],"subject_claims":["agent"]}`,
+			`{"audiences":["a"],"caller":["agent","run"],"subject_claims":["agent"]}`,
+			`{"audiences":["a"],"caller":["agent"],"subject_claims":["agent"]}`,
 		), "a", true)
 		assert.Equal(t, [][]string{{"agent"}}, d.SubjectClaims)
 		d = Authorize(grants(
-			`{"audiences":["a"],"claims":["agent"],"subject_claims":["agent"]}`,
-			`{"audiences":["a"],"claims":["agent"]}`,
+			`{"audiences":["a"],"caller":["agent"],"subject_claims":["agent"]}`,
+			`{"audiences":["a"],"caller":["agent"]}`,
 		), "a", true)
 		assert.Len(t, d.SubjectClaims, 2)
 	})
