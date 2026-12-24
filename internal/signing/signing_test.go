@@ -92,6 +92,53 @@ func TestJWKFields(t *testing.T) {
 	}
 }
 
+func TestJWKPublicKey(t *testing.T) {
+	keys := testKeys(t)
+	for alg, k := range keys {
+		pub, err := k.JWK().PublicKey()
+		require.NoError(t, err, alg)
+		assert.Equal(t, k.Public(), pub, alg)
+	}
+	small, err := rsa.GenerateKey(rand.Reader, 1024) //nolint:gosec // Deliberately too small
+	require.NoError(t, err)
+	for name, tt := range map[string]struct {
+		alg    string
+		mutate func(j *JWK)
+		want   string
+	}{
+		"unknown algorithm":        {"RS256", func(j *JWK) { j.Alg = "HS256" }, "unsupported algorithm"},
+		"no algorithm":             {"RS256", func(j *JWK) { j.Alg = "" }, "unsupported algorithm"},
+		"RSA key for ECDSA":        {"RS256", func(j *JWK) { j.Alg = "ES256" }, "type EC"},
+		"ECDSA key for RSA-PSS":    {"ES256", func(j *JWK) { j.Alg = "PS256" }, "type RSA"},
+		"ECDSA key for ML-DSA":     {"ES256", func(j *JWK) { j.Alg = "ML-DSA-44" }, "type AKP"},
+		"small RSA key":            {"RS256", func(j *JWK) { j.N = b64(small.N.Bytes()) }, "1024 bits"},
+		"no modulus":               {"RS256", func(j *JWK) { j.N = "" }, "0 bits"},
+		"malformed modulus":        {"RS256", func(j *JWK) { j.N = "!" }, "base64url"},
+		"malformed exponent":       {"RS256", func(j *JWK) { j.E = "!" }, "base64url"},
+		"no exponent":              {"RS256", func(j *JWK) { j.E = "" }, "exponent"},
+		"exponent of 1":            {"RS256", func(j *JWK) { j.E = b64([]byte{1}) }, "exponent"},
+		"even exponent":            {"RS256", func(j *JWK) { j.E = b64([]byte{1, 0, 0}) }, "exponent"},
+		"huge exponent":            {"RS256", func(j *JWK) { j.E = b64([]byte{1, 0, 0, 0, 0, 0, 0, 0, 1}) }, "exponent"},
+		"another curve":            {"ES384", func(j *JWK) { j.Alg = "ES256" }, "P-256"},
+		"another curve's name":     {"ES256", func(j *JWK) { j.Crv = "P-384" }, "P-256"},
+		"point off its curve":      {"ES256", func(j *JWK) { j.Y = j.X }, "P-256"},
+		"point at infinity":        {"ES256", func(j *JWK) { j.X, j.Y = b64(make([]byte, 32)), b64(make([]byte, 32)) }, "P-256"},
+		"short coordinate":         {"ES256", func(j *JWK) { j.X = b64([]byte{1}) }, "size"},
+		"malformed x":              {"ES256", func(j *JWK) { j.X = "!" }, "x isn't"},
+		"malformed y":              {"ES256", func(j *JWK) { j.Y = "!" }, "y isn't"},
+		"another ML-DSA parameter": {"ML-DSA-44", func(j *JWK) { j.Alg = "ML-DSA-65" }, "ML-DSA-65"},
+		"malformed ML-DSA key":     {"ML-DSA-44", func(j *JWK) { j.Pub = "!" }, "base64url"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := keys[tt.alg].JWK()
+			tt.mutate(&j)
+			pub, err := j.PublicKey()
+			require.ErrorContains(t, err, tt.want)
+			assert.Nil(t, pub)
+		})
+	}
+}
+
 func TestThumbprintRFC7638(t *testing.T) {
 	// Example from RFC 7638, section 3.1
 	j := JWK{

@@ -39,10 +39,6 @@ const ProfileWAG = "wag"
 // MaxNicknameLength is the longest nickname of a WAG, in characters, as the draft recommends.
 const MaxNicknameLength = 64
 
-// MaxWAGLifetime is the longest a WAG lives, whatever issuer.ttl is: the draft asks for short-lived grants, since an
-// authorization server may give access tokens as long-lived, and five minutes is its examples' lifetime.
-const MaxWAGLifetime = 5 * time.Minute
-
 // TokenRequest is a token request: the JSON body of a POST, or the query parameters of a GET.
 type TokenRequest struct {
 	Audience string `json:"audience"`
@@ -77,18 +73,6 @@ type TokenResponse struct {
 	Profile string `json:"profile,omitempty"`
 	// The scope claim, as the request asserted it
 	Scope string `json:"scope,omitempty"`
-}
-
-// Value of the identity claim
-type identityClaim struct {
-	NodeID    string            `json:"node_id"`
-	NodeName  string            `json:"node_name"`
-	Host      string            `json:"host"`
-	Tailnet   string            `json:"tailnet"`
-	Addresses []string          `json:"addresses,omitempty"`
-	User      string            `json:"user,omitempty"`
-	Tags      []string          `json:"tags,omitempty"`
-	Grants    []json.RawMessage `json:"grants,omitempty"`
 }
 
 // POST /v1/token, with a JSON body
@@ -221,7 +205,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 	}
 	// A WAG lives briefly, whatever issuer.ttl is
 	if req.Profile == ProfileWAG {
-		lifetime = min(lifetime, MaxWAGLifetime)
+		lifetime = min(lifetime, signing.MaxWAGLifetime)
 	}
 	tok, err := s.issuer.Issue(signing.Request{
 		Algorithm: req.Algorithm,
@@ -381,9 +365,10 @@ func (s *Server) unknownAlgorithm(w http.ResponseWriter, r *http.Request) {
 	s.writeProblem(w, r, probUnknownAlgorithm.withDetail("Available: "+strings.Join(s.issuer.Algorithms(), ", ")))
 }
 
-func (s *Server) identityClaim(id tailnet.Identity) identityClaim {
+// The identity claim, with what the configuration includes
+func (s *Server) identityClaim(id tailnet.Identity) signing.Identity {
 	host, tailnetName, _ := strings.Cut(id.Name, ".")
-	claim := identityClaim{
+	claim := signing.Identity{
 		NodeID:   id.NodeID,
 		NodeName: id.Name,
 		Host:     host,

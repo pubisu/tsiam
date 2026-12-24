@@ -16,11 +16,8 @@ import (
 // MaxAudienceLength is the longest audience tsiam accepts; Microsoft Entra ID allows up to 600 characters.
 const MaxAudienceLength = 600
 
-// Token lifetime bounds; Anthropic rejects tokens that live longer than an hour by default
-const (
-	MinTTL = time.Minute
-	MaxTTL = time.Hour
-)
+// MinTTL is the shortest issuer.ttl; signing.MaxTTL is the longest.
+const MinTTL = time.Minute
 
 // Claims that tsiam sets itself, or that relying parties give a meaning to
 var reservedClaims = []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "azp", "nonce", "scope", "kid", "alg"}
@@ -92,8 +89,8 @@ func (c *Config) Validate() (warnings []string, err error) {
 			fail("issuer.audiences: %q is listed twice", aud)
 		}
 	}
-	if is.TTL < MinTTL || is.TTL > MaxTTL || is.TTL%time.Second != 0 {
-		fail("issuer.ttl must be whole seconds between %s and %s", MinTTL, MaxTTL)
+	if is.TTL < MinTTL || is.TTL > signing.MaxTTL || is.TTL%time.Second != 0 {
+		fail("issuer.ttl must be whole seconds between %s and %s", MinTTL, signing.MaxTTL)
 	}
 	switch is.Subject {
 	case SubjectNodeID, SubjectNodeName, SubjectGrant:

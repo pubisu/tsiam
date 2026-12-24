@@ -214,6 +214,32 @@ tok, err := c.Token(ctx, client.Request{Audience: "sts.amazonaws.com"})
 
 Refusals are `*client.Error`, with the problem's status, name, title, and detail.
 
+### Checking tokens in Go
+
+The [`verify`](verify) package checks tsiam's tokens, for relying parties written in Go: an API that takes them as bearer tokens, or an authorization server that takes [workload authorization grants](#workload-authorization-grants).
+
+```go
+import "github.com/pubisu/tsiam/verify"
+
+// One for each audience, for the whole program
+v := &verify.Verifier{Issuer: "https://oidc.example.com", Audience: "https://api.example.com"}
+
+tok, err := v.Verify(ctx, raw)
+switch {
+case errors.Is(err, verify.ErrInvalid):     // 401: the error says which check failed
+case errors.Is(err, verify.ErrUnavailable): // 503: tsiam's keys can't be fetched
+}
+```
+
+- It checks the signature, with the algorithm that tsiam published for the key, and `typ`, `iss`, `aud`, `sub`, `jti`, `iat`, `nbf`, and `exp`, with a minute of `Leeway` for clock skew. It refuses tokens that live longer than tsiam lets them: an hour, or five minutes for a grant.
+- `Profile: verify.ProfileWAG` takes workload authorization grants, and nothing else. Without it, they're refused.
+- `Issuer` is `issuer.url`. Set `Claim` and `CallerClaim` if tsiam's `issuer.claim` and `issuer.caller_claim` aren't the defaults. If only the tailnet reaches the issuer, and the program is its own node, set `HTTP` to its `tsnet.Server`'s `HTTPClient()`.
+- `v.Ours(raw)` says whether a token names this issuer, without checking it, for servers that take other tokens too.
+
+**What a caller may do is up to you.** A valid token only says who calls: decide which `Subject`, `Node.Tags`, or `Caller` claims to accept. On the tailnet, you can also compare `Node.ID` with the node ID that Tailscale's WhoIs gives for the connection, to accept a token only from the node it was issued to. The same token passes until it expires, so if each may be used only once, keep track of its `ID`.
+
+**Keys** come from the discovery document and JWKS at the issuer's URL. The first token fetches them, and they're fetched again after an hour, or when a token names an unknown key, but then at most once a minute. A key that tsiam no longer publishes is dropped at the next fetch. If tsiam can't be reached, the keys already fetched stay in use.
+
 ### Token contents
 
 ```jsonc
@@ -593,7 +619,8 @@ make build        # binary in .bin/
 
 | Path | Contents |
 | --- | --- |
-| `client/` | Go client for the token API, the only public package |
+| `client/` | Go client for the token API (public package) |
+| `verify/` | Checks tokens, for relying parties written in Go (public package) |
 | `cmd/` | Commands (cobra): `serve`, `jwks`, `token`, `keygen`, `version` |
 | `internal/config/` | Configuration (viper) |
 | `internal/signing/` | Keys, signing methods, token issuer, JWKS |
