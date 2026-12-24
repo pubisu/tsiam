@@ -1,0 +1,28 @@
+{
+  "name": "tsiam",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  // Downloads the Go release that go.mod asks for too
+  "postCreateCommand": "go mod download",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go"
+      ],
+      "settings": {
+        "go.lintTool": "golangci-lint-v2",
+        "gopls": {
+          // The import order that golangci-lint checks
+          "formatting.local": "github.com/pubisu/tsiam"
+        },
+        "[go]": {
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.organizeImports": "explicit"
+          }
+        }
+      }
+    }
+  }
+}
