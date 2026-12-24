@@ -619,6 +619,8 @@ make lint         # golangci-lint
 make build        # binary in .bin/
 ```
 
+The repository has a [dev container](.devcontainer/devcontainer.json), with the Go release that `go.mod` asks for, the version of golangci-lint that CI uses, and a debugger. In VS Code, install the Dev Containers extension, and run *Dev Containers: Reopen in Container*. It has no Docker inside, so run `make docker` outside it.
+
 | Path | Contents |
 | --- | --- |
 | `client/` | Go client for the token API (public package) |
