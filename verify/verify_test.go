@@ -761,9 +761,101 @@ func TestOutage(t *testing.T) {
 		require.NoError(t, err, "known keys are kept")
 	}
 	assert.Equal(t, int32(6), ts.discoveries.Load())
+	// Another key may be a new one of tsiam's, so a token signed with it isn't known to be bad
 	_, err = v.Verify(t.Context(), ts.issue(t, newKey(t), nil))
-	require.ErrorIs(t, err, verify.ErrInvalid)
+	require.ErrorIs(t, err, verify.ErrUnavailable)
+	require.NotErrorIs(t, err, verify.ErrInvalid)
 	require.ErrorContains(t, err, "500", "why the key isn't known")
+}
+
+// Answers a path with an error, and other requests with the discovery document
+func (ts *fakeTsiam) failing(path string) http.HandlerFunc {
+	discovery := string(ts.docs.Discovery)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		body(discovery)(w, r)
+	}
+}
+
+// tsiam restarts with a new key while its documents can't be fetched
+func TestNewKeyDuringOutage(t *testing.T) {
+	for name, path := range map[string]string{"discovery document": oidc.DiscoveryPath, "JWKS": oidc.JWKSPath} {
+		t.Run(name, func(t *testing.T) {
+			first, second := newKey(t), newKey(t)
+			ts := newTsiam(t, first)
+			v := ts.verifier()
+			passes := func(key *signing.Key, discoveries int32) {
+				t.Helper()
+				_, err := v.Verify(t.Context(), ts.issue(t, key, nil))
+				require.NoError(t, err)
+				assert.Equal(t, discoveries, ts.discoveries.Load())
+			}
+			fails := func(key *signing.Key, want error, not error, message string, discoveries int32) {
+				t.Helper()
+				raw := ts.issue(t, key, nil)
+				_, err := v.Verify(t.Context(), raw)
+				require.ErrorIs(t, err, want)
+				require.NotErrorIs(t, err, not)
+				require.ErrorContains(t, err, message)
+				for _, secret := range append(strings.Split(raw, "."), key.JWK().X, key.JWK().Y) {
+					assert.NotContains(t, err.Error(), secret)
+				}
+				assert.Equal(t, discoveries, ts.discoveries.Load())
+			}
+			unavailable := func(key *signing.Key, discoveries int32) {
+				t.Helper()
+				fails(key, verify.ErrUnavailable, verify.ErrInvalid, "500", discoveries)
+			}
+			invalid := func(key *signing.Key, discoveries int32) {
+				t.Helper()
+				fails(key, verify.ErrInvalid, verify.ErrUnavailable, "isn't in tsiam's JWKS", discoveries)
+			}
+			passes(first, 1)
+			ts.publish(t, second, first)
+			ts.answer(ts.failing(path))
+			unavailable(second, 2)
+			// The same while the next fetch is held back
+			ts.now = ts.now.Add(59 * time.Second)
+			unavailable(second, 2)
+			passes(first, 2)
+			ts.now = ts.now.Add(time.Second)
+			unavailable(second, 3)
+			// tsiam answers again, which the next fetch finds out
+			ts.answer(nil)
+			ts.now = ts.now.Add(59 * time.Second)
+			unavailable(second, 3)
+			ts.now = ts.now.Add(time.Second)
+			passes(second, 4)
+			// That fetch worked, so a key that it didn't find isn't tsiam's: while the next one is held back, and after it
+			third := newKey(t)
+			invalid(third, 4)
+			ts.now = ts.now.Add(time.Minute)
+			invalid(third, 5)
+		})
+	}
+}
+
+// A key that tsiam published, but that can't be used, is known: an outage doesn't change what's wrong with it
+func TestUnusableKeyDuringOutage(t *testing.T) {
+	good, bad := newKey(t), newKey(t)
+	ts := newTsiam(t, good)
+	ts.publishJWK(t, bad.JWK(), func(m map[string]any) { m["use"] = "enc" })
+	v := ts.verifier()
+	_, err := v.Verify(t.Context(), ts.issue(t, good, nil))
+	require.NoError(t, err)
+	ts.answer(ts.failing(oidc.DiscoveryPath))
+	// A fetch that fails, one that's held back, and another that fails
+	for _, discoveries := range []int32{2, 2, 3} {
+		_, err = v.Verify(t.Context(), ts.issue(t, bad, nil))
+		require.ErrorIs(t, err, verify.ErrInvalid)
+		require.NotErrorIs(t, err, verify.ErrUnavailable)
+		require.ErrorContains(t, err, "its key can't be used")
+		assert.Equal(t, discoveries, ts.discoveries.Load())
+		ts.now = ts.now.Add(30 * time.Second)
+	}
 }
 
 type roundTripper func(r *http.Request) (*http.Response, error)
@@ -824,6 +916,42 @@ func TestOutageWithoutAnswers(t *testing.T) {
 		synctest.Wait()
 		_, err := v.Verify(t.Context(), ts.issue(t, key, nil))
 		require.ErrorIs(t, err, verify.ErrInvalid)
+	})
+}
+
+// While tsiam's node is down, a token signed with a new key waits for the fetch, or until its caller gives up
+func TestNewKeyWithoutAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := newKey(t), newKey(t)
+		ts := newOfflineTsiam(t, first)
+		var hang atomic.Bool
+		v := &verify.Verifier{Issuer: ts.url, Audience: audience, HTTP: ts.inMemory(&hang)}
+		_, err := v.Verify(t.Context(), ts.issue(t, first, nil))
+		require.NoError(t, err)
+		ts.publish(t, second, first)
+		hang.Store(true)
+		start, raw := time.Now(), ts.issue(t, second, nil)
+		unavailable := func(ctx context.Context, cause error, passed time.Duration) {
+			t.Helper()
+			_, err := v.Verify(ctx, raw)
+			require.ErrorIs(t, err, verify.ErrUnavailable)
+			require.NotErrorIs(t, err, verify.ErrInvalid)
+			require.ErrorIs(t, err, cause)
+			assert.Equal(t, passed, time.Since(start))
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		unavailable(ctx, context.Canceled, time.Second)
+		// The fetch goes on until it times out, and the next one is held back
+		unavailable(t.Context(), context.DeadlineExceeded, 10*time.Second)
+		unavailable(t.Context(), context.DeadlineExceeded, 10*time.Second)
+		_, err = v.Verify(t.Context(), ts.issue(t, first, nil))
+		require.NoError(t, err)
+		assert.Equal(t, 10*time.Second, time.Since(start))
+		hang.Store(false)
+		time.Sleep(50 * time.Second)
+		_, err = v.Verify(t.Context(), raw)
+		require.NoError(t, err)
 	})
 }
 

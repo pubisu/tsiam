@@ -238,7 +238,9 @@ case errors.Is(err, verify.ErrUnavailable): // 503: tsiam's keys can't be fetche
 
 **What a caller may do is up to you.** A valid token only says who calls: decide which `Subject`, `Node.Tags`, or `Caller` claims to accept. On the tailnet, you can also compare `Node.ID` with the node ID that Tailscale's WhoIs gives for the connection, to accept a token only from the node it was issued to. The same token passes until it expires, so if each may be used only once, keep track of its `ID`.
 
-**Keys** come from the discovery document and JWKS at the issuer's URL. The first token fetches them, and they're fetched again after an hour, or when a token names an unknown key, but then at most once a minute. A key that tsiam no longer publishes is dropped at the next fetch. If tsiam can't be reached, the keys already fetched stay in use.
+**Keys** come from the discovery document and JWKS at the issuer's URL. The first token fetches them, and they're fetched again after an hour, or when a token names an unknown key, but then at most once a minute. A key that tsiam no longer publishes is dropped at the next fetch.
+
+**While tsiam can't be reached**, tokens signed with keys already fetched still pass. A token signed with any other key gets `ErrUnavailable` (503), as it may be a new key of tsiam's, until the keys can be fetched again: within a minute of tsiam answering.
 
 ### Token contents
 
