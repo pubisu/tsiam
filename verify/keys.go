@@ -92,7 +92,8 @@ func (v *Verifier) key(ctx context.Context, kid string) (publicKey, error) {
 	case h.unusable[kid] != nil:
 		return publicKey{}, invalid("its key can't be used: %w", h.unusable[kid])
 	case h.err != nil:
-		return publicKey{}, invalid("its key isn't known, and the last fetch of the keys failed: %w", h.err)
+		// It may be a new key of tsiam's, so the token isn't known to be bad
+		return publicKey{}, fmt.Errorf("%w: the token's key isn't known, and the keys can't be fetched to look for it: %w", ErrUnavailable, h.err)
 	default:
 		return publicKey{}, invalid("its key isn't in tsiam's JWKS")
 	}

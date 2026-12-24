@@ -46,8 +46,9 @@ var (
 	// server answers 401.
 	ErrInvalid = errors.New("invalid token")
 	// ErrUnavailable means the token couldn't be checked: tsiam's keys
-	// couldn't be fetched, or not before the context ended. A server
-	// answers 503.
+	// couldn't be fetched, or not before the context ended. That includes
+	// a token signed with a key the Verifier doesn't hold, while the keys
+	// can't be fetched to look for it. A server answers 503.
 	ErrUnavailable = errors.New("tsiam's keys are unavailable")
 )
 
