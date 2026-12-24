@@ -260,7 +260,7 @@ func (h *harness) verifier(audience string, profile string) *tokens.Verifier {
 // What the server issues is what the verify package reads, field by field
 func TestVerifyRoundTrip(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Issuer.IncludeGrants = true })
-	h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com","https://api.example.com"],"claims":["run"],"scopes":["logs:read"]}`)
+	h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com","https://api.example.com"],"caller":["run"],"scopes":["logs:read"]}`)
 	node := tokens.Node{
 		ID:        "nWEB",
 		Name:      "web.example.ts.net",
@@ -555,7 +555,7 @@ func TestTokenAuthorization(t *testing.T) {
 }
 
 func TestTokenClaims(t *testing.T) {
-	const grant = `{"audiences":["sts.amazonaws.com"],"subject":"agentd","claims":["agent","run"],"subject_claims":["agent"]}`
+	const grant = `{"audiences":["sts.amazonaws.com"],"subject":"agentd","caller":["agent","run"],"subject_claims":["agent"]}`
 	harness := func(t *testing.T) *harness {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
 		h.node.CapMap = grants(grant)
@@ -622,7 +622,7 @@ func TestTokenClaims(t *testing.T) {
 	})
 	t.Run("conflicting subject claims", func(t *testing.T) {
 		h := harness(t)
-		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"],"subject":"agentd","claims":["agent"]}`)
+		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"],"subject":"agentd","caller":["agent"]}`)
 		assert.Equal(t, "ambiguous-subject", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
 	})
 	t.Run("not in GET requests", func(t *testing.T) {
@@ -631,9 +631,48 @@ func TestTokenClaims(t *testing.T) {
 	})
 }
 
+// Some relying parties' rules read only a token's top level, so a grant can copy claims there
+func TestTokenTopLevelClaims(t *testing.T) {
+	const grant = `{"audiences":["https://api.example.com"],"subject":"agentd","caller":["agent_id","team"],"subject_claims":["agent_id"],"claims":["team"]}`
+	harness := func(t *testing.T, edit func(*config.Config)) *harness {
+		h := newHarness(t, edit)
+		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"],"caller":["team"]}`)
+		return h
+	}
+	for name, profile := range map[string]string{"a WAG": `,"profile":"wag"`, "another token": ""} {
+		t.Run("in "+name, func(t *testing.T) {
+			h := harness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
+			resp, claims := verify(t, h, h.token(`{"audience":"https://api.example.com","claims":{"agent_id":"0193e7a0","team":"data"}`+profile+`}`))
+			assert.Equal(t, "data", claims["team"])
+			assert.NotContains(t, claims, "agent_id", "only those the grant lists")
+			assert.Equal(t, "agentd:agent_id:0193e7a0", claims["sub"])
+			want := map[string]string{"agent_id": "0193e7a0", "team": "data"}
+			assert.Equal(t, map[string]any{"agent_id": "0193e7a0", "team": "data"}, claims[config.DefaultCallerClaim], "all of them stay there")
+			assert.Equal(t, want, resp.Claims)
+		})
+	}
+	t.Run("left out when the request doesn't set it", func(t *testing.T) {
+		h := harness(t, nil)
+		_, claims := verify(t, h, h.token(`{"audience":"https://api.example.com","claims":{"agent_id":"0193e7a0"}}`))
+		assert.NotContains(t, claims, "team")
+	})
+	t.Run("only for the grant's audiences", func(t *testing.T) {
+		h := harness(t, nil)
+		_, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com","claims":{"team":"data"}}`))
+		assert.NotContains(t, claims, "team")
+		assert.Equal(t, map[string]any{"team": "data"}, claims[config.DefaultCallerClaim])
+	})
+	t.Run("never in place of tsiam's own", func(t *testing.T) {
+		h := harness(t, func(c *config.Config) { c.Issuer.Claim = "team" })
+		rec := h.token(`{"audience":"https://api.example.com","claims":{"team":"data"}}`)
+		assert.Equal(t, "audience-not-granted", problemType(t, rec))
+		assert.Contains(t, h.logs.String(), "is one that tsiam sets")
+	})
+}
+
 // A WAG for an agent: the typ header says what it is, sub names the agent for good, and the nickname is for showing
 func TestTokenWAG(t *testing.T) {
-	const grant = `{"audiences":["https://api.example.com"],"subject":"agentd","claims":["agent_id"],"subject_claims":["agent_id"],"scopes":["metrics:read","logs:read"]}`
+	const grant = `{"audiences":["https://api.example.com"],"subject":"agentd","caller":["agent_id"],"subject_claims":["agent_id"],"scopes":["metrics:read","logs:read"]}`
 	harness := func(t *testing.T, subject string) *harness {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = subject })
 		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"]}`)

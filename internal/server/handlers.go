@@ -136,7 +136,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probAudienceUnknown)
 		return
 	}
-	decision := authz.Authorize(id.CapMap, req.Audience, s.cfg.Issuer.RequireGrant)
+	decision := authz.Authorize(id.CapMap, req.Audience, s.cfg.Issuer.RequireGrant, s.issuer.Claim(), s.issuer.CallerClaim())
 	for _, invalid := range decision.Invalid {
 		log.WarnContext(ctx, "Skipped an invalid tsiam grant in the ACL policy", slog.Any("error", invalid))
 	}
@@ -146,7 +146,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		return
 	}
 	for _, name := range slices.Sorted(maps.Keys(req.Claims)) {
-		if !slices.Contains(decision.Claims, name) {
+		if !slices.Contains(decision.Caller, name) {
 			log.WarnContext(ctx, "Node's ACL grants don't allow a claim", slog.String("claim", name))
 			s.writeProblem(w, r, probClaimNotGranted.withDetail("The grants don't allow the claim "+strconv.Quote(name)))
 			return
@@ -183,6 +183,13 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probInvalidClaims.withDetail(err.Error()))
 		return
 	}
+	claims := map[string]string{}
+	for _, name := range decision.Claims {
+		value, ok := req.Claims[name]
+		if ok {
+			claims[name] = value
+		}
+	}
 	// A WAG's subject names one agent for good: an authorization server takes a subject it hasn't seen for a new agent, and
 	// one it has for the same, so a node name, which a new node can take, won't do
 	var typ string
@@ -214,6 +221,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		Lifetime:  lifetime,
 		Identity:  s.identityClaim(id),
 		Caller:    req.Claims,
+		Claims:    claims,
 		Type:      typ,
 		Nickname:  req.Nickname,
 		Scope:     req.Scope,

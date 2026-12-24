@@ -113,7 +113,7 @@ A node gets a token only if both are true:
 1. The audience is in `issuer.audiences`.
 2. One of the node's grants for the `github.com/pubisu/tsiam` app capability lists the audience. With `issuer.require_grant: false`, nodes without any such grant can request every audience in `issuer.audiences`.
 
-A grant is an object with `audiences` and, optionally, `subject`, `claims`, `subject_claims`, and `scopes`, for [workload authorization grants](#workload-authorization-grants). Grants with other fields are skipped and logged.
+A grant is an object with `audiences` and, optionally, `subject`, `caller`, `subject_claims`, `claims`, and `scopes`, for [workload authorization grants](#workload-authorization-grants). Grants with other fields are skipped and logged.
 
 With `issuer.subject: grant`, the `sub` claim is the `subject` of the grants that allow the audience. That way, a group of nodes can share one identity at the relying party. If those grants set different subjects, the request is refused. Without a subject, `sub` is the node ID.
 
@@ -125,7 +125,7 @@ Subjects are limited to 127 bytes, the most Google Cloud accepts for `google.sub
 
 ### Claims from the caller
 
-tsiam knows only the node that calls it. A program on the node can say more about the work a token is for, such as which job or which of its users, the way a GitHub Actions token names its repository and workflow. A grant's `claims` lists the claims the node may set. The request sets them in `claims`, and the token carries them in the `caller` claim (`issuer.caller_claim`), apart from the node's identity in the `tailscale` claim. tsiam doesn't check them: they're the caller's word, which tsiam signs. A request with a claim that no grant for the audience allows is refused.
+tsiam knows only the node that calls it. A program on the node can say more about the work a token is for, such as which job or which of its users, the way a GitHub Actions token names its repository and workflow. A grant's `caller` lists the claims the node may set. The request sets them in `claims`, and the token carries them in the `caller` claim (`issuer.caller_claim`), apart from the node's identity in the `tailscale` claim. tsiam doesn't check them: they're the caller's word, which tsiam signs. A request with a claim that no grant for the audience allows is refused.
 
 `subject_claims` adds some of them to `sub`, in its order, as `:name:value` for each that the request sets, as GitHub Actions does with its subject claims. Relying parties can then match one caller's tokens by a subject prefix, and a part of its work by the whole subject:
 
@@ -133,12 +133,41 @@ tsiam knows only the node that calls it. A program on the node can say more abou
 "github.com/pubisu/tsiam": [{
   "audiences": ["https://api.example.com"],
   "subject": "agentd",
-  "claims": ["agent", "run"],
+  "caller": ["agent", "run"],
   "subject_claims": ["agent"]
 }]
 ```
 
-With `issuer.subject: grant`, a request with the claims `{"agent": "researcher", "run": "42"}` gets the subject `agentd:agent:researcher`, and one without them `agentd`. Grants for the same audience must agree on `subject_claims`. A grant allows at most 16 claims, and a request sets at most 16. Names are 1 to 64 letters, digits, `_`, `-`, or `.`, and values 1 to 256 bytes without control characters; the values of subject claims can't contain `:`.
+With `issuer.subject: grant`, a request with the claims `{"agent": "researcher", "run": "42"}` gets the subject `agentd:agent:researcher`, and one without them `agentd`. Grants for the same audience must agree on `subject_claims`. A grant allows at most 16 caller claims, and a request sets at most 16. Names are 1 to 64 letters, digits, `_`, `-`, or `.`, and values 1 to 256 bytes without control characters; the values of subject claims can't contain `:`.
+
+A grant's `claims` lists those that are also set as claims of the token itself, next to `sub`, for relying parties whose rules read only a token's top level, such as ToolHive's. One rule there can then admit a group of callers, where `sub` names just one:
+
+```json
+"github.com/pubisu/tsiam": [{
+  "audiences": ["https://auth.example.com"],
+  "subject": "agentd",
+  "caller": ["agent_id", "team"],
+  "subject_claims": ["agent_id"],
+  "claims": ["team"]
+}]
+```
+
+A request with the claims `{"agent_id": "0193e7a0", "team": "data"}` gets a token with `"team": "data"` next to `sub`, and both claims in `caller` as before. A claim the request doesn't set is left out.
+
+They're still the caller's word: a node whose grant lists `team` can say it's in any team, so a relying party's rule on `team` trusts every such node. Where that's too much, match on `sub` too, or give nodes different `subject`s. Each name must be in the grant's `caller` too, and can't be one that relying parties take as the issuer's word, such as `sub`, `scope`, `email`, or `tenant`, or one of `issuer.claim` and `issuer.caller_claim`.
+
+#### Upgrading to v0.2.0
+
+v0.2.0 changes what a grant's `claims` means: before it, `claims` was what `caller` is now, and there was no way to set claims at the top level. Each version skips and logs the other's grants, so its nodes get no token from them, rather than a token with other claims. To upgrade without a gap, list both until tsiam is upgraded, then remove the first:
+
+```json
+"github.com/pubisu/tsiam": [
+  { "audiences": ["https://api.example.com"], "subject": "agentd", "claims": ["agent", "run"], "subject_claims": ["agent"] },
+  { "audiences": ["https://api.example.com"], "subject": "agentd", "caller": ["agent", "run"], "subject_claims": ["agent"] }
+]
+```
+
+Grants without `claims` need no change, and neither do token requests, which still set `claims`.
 
 ## Getting tokens
 
@@ -301,7 +330,7 @@ An authorization server takes a subject it hasn't seen as a new agent, and one i
 "github.com/pubisu/tsiam": [{
   "audiences": ["https://auth.example.com"],
   "subject": "agentd",
-  "claims": ["agent_id", "run"],
+  "caller": ["agent_id", "run"],
   "subject_claims": ["agent_id"]
 }]
 ```
@@ -312,7 +341,7 @@ A WAG can assert what the agent may do, in its `scope` claim: scopes separated b
 "github.com/pubisu/tsiam": [{
   "audiences": ["https://auth.example.com"],
   "subject": "agentd",
-  "claims": ["agent_id", "agent"],
+  "caller": ["agent_id", "agent"],
   "subject_claims": ["agent_id"],
   "scopes": ["metrics:read", "logs:read"]
 }]
