@@ -4,6 +4,7 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - depguard
     - errorlint
     - gocritic
     - gosec
@@ -13,6 +14,20 @@ linters:
     - unconvert
     - usestdlibvars
   settings:
+    # Relying parties import verify, so it doesn't bring in what the server needs, such as tailscale.com.
+    # depguard sees direct imports only, so internal/signing, which verify imports, is held to the same list.
+    depguard:
+      rules:
+        verify:
+          list-mode: strict
+          files:
+            - "**/verify/*.go"
+            - "**/internal/signing/*.go"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/golang-jwt/jwt/v5
+            - github.com/pubisu/tsiam/internal/signing
     # Every error is handled, in tests too: no "_ =", no unchecked type assertions,
     # and none of errcheck's default exclusions, which skip fmt.Fprint* and Close
     errcheck:

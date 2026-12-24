@@ -31,6 +31,7 @@ import (
 	"github.com/pubisu/tsiam/internal/oidc"
 	"github.com/pubisu/tsiam/internal/signing"
 	"github.com/pubisu/tsiam/internal/tailnet"
+	tokens "github.com/pubisu/tsiam/verify"
 )
 
 const (
@@ -130,6 +131,8 @@ type harness struct {
 	reader  *sdkmetric.ManualReader
 	logs    strings.Builder
 	lastArg string
+	// By audience and profile
+	verifiers map[[2]string]*tokens.Verifier
 }
 
 func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
@@ -149,7 +152,7 @@ func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
 		Now:         func() time.Time { return testNow },
 	})
 	require.NoError(t, err)
-	h := &harness{cfg: cfg, node: webNode(), reader: sdkmetric.NewManualReader()}
+	h := &harness{cfg: cfg, node: webNode(), reader: sdkmetric.NewManualReader(), verifiers: map[[2]string]*tokens.Verifier{}}
 	h.srv, err = New(Options{
 		Config:   cfg,
 		Hostname: testHost,
@@ -201,32 +204,111 @@ func problemType(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return strings.TrimPrefix(p.Type, "urn:tsiam:problem:")
 }
 
-// Verifies the token in a successful response and returns its claims
-func verify(t *testing.T, rec *httptest.ResponseRecorder) (TokenResponse, jwt.MapClaims) {
+// Verifies the token in a successful response as a relying party does, with the server's own documents, and returns its claims
+func verify(t *testing.T, h *harness, rec *httptest.ResponseRecorder) (TokenResponse, jwt.MapClaims) {
 	t.Helper()
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var resp TokenResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	es, rs := testKeys(t)
+	tok, err := h.verifier(resp.Audience, resp.Profile).Verify(t.Context(), resp.Token)
+	require.NoError(t, err)
+	assert.Equal(t, resp.Subject, tok.Subject)
+	assert.Equal(t, resp.Algorithm, tok.Algorithm)
+	assert.Equal(t, resp.IssuedAt, tok.IssuedAt)
+	assert.Equal(t, resp.ExpiresAt, tok.ExpiresAt)
+	assert.Equal(t, resp.Claims, tok.Caller)
+	assert.Equal(t, resp.Scope, tok.Scope)
 	claims := jwt.MapClaims{}
-	_, err := jwt.NewParser(
-		jwt.WithValidMethods([]string{"ES256", "RS256"}),
-		jwt.WithIssuer(testIssuer),
-		jwt.WithTimeFunc(func() time.Time { return testNow }),
-	).ParseWithClaims(resp.Token, claims, func(tok *jwt.Token) (any, error) {
-		if tok.Header["kid"] == rs.ID() {
-			return rs.Public(), nil
-		}
-		return es.Public(), nil
-	})
+	_, _, err = jwt.NewParser().ParseUnverified(resp.Token, claims)
 	require.NoError(t, err)
 	return resp, claims
+}
+
+type handlerTransport struct{ handler http.Handler }
+
+func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	// The server is behind the issuer's URL, under its own name
+	r.Host = testHost
+	r.RemoteAddr = testRemote
+	rec := httptest.NewRecorder()
+	t.handler.ServeHTTP(rec, r)
+	return rec.Result(), nil
+}
+
+// Returns a relying party's verifier, which fetches the server's discovery document and JWKS.
+// It's kept, as relying parties do: the server limits how often they're fetched.
+func (h *harness) verifier(audience string, profile string) *tokens.Verifier {
+	key := [2]string{audience, profile}
+	v, found := h.verifiers[key]
+	if found {
+		return v
+	}
+	v = &tokens.Verifier{
+		Issuer:      h.cfg.Issuer.URL,
+		Audience:    audience,
+		Profile:     profile,
+		HTTP:        &http.Client{Transport: handlerTransport{h.srv.Handler()}},
+		Claim:       h.cfg.Issuer.Claim,
+		CallerClaim: h.cfg.Issuer.CallerClaim,
+		Now:         func() time.Time { return testNow },
+	}
+	h.verifiers[key] = v
+	return v
+}
+
+// What the server issues is what the verify package reads, field by field
+func TestVerifyRoundTrip(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Issuer.IncludeGrants = true })
+	h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com","https://api.example.com"],"claims":["run"],"scopes":["logs:read"]}`)
+	node := tokens.Node{
+		ID:        "nWEB",
+		Name:      "web.example.ts.net",
+		Host:      "web",
+		Tailnet:   "example.ts.net",
+		User:      "alice@example.com",
+		Addresses: []netip.Addr{netip.MustParseAddr("100.64.1.1"), netip.MustParseAddr("fd7a:115c:a1e0::1")},
+	}
+	es, rs := testKeys(t)
+	for name, tt := range map[string]struct {
+		body    string
+		profile string
+		want    tokens.Token
+	}{
+		"token": {`{"audience":"sts.amazonaws.com","algorithm":"RS256","claims":{"run":"42"}}`, "", tokens.Token{
+			Subject: "nWEB", Audience: audAWS, Algorithm: "RS256", KeyID: rs.ID(), Node: node, Caller: map[string]string{"run": "42"},
+		}},
+		"WAG": {`{"audience":"https://api.example.com","profile":"wag","nickname":"Researcher","scope":"logs:read"}`, tokens.ProfileWAG, tokens.Token{
+			Subject: "nWEB", Audience: audAPI, Algorithm: "ES256", KeyID: es.ID(), Node: node, Nickname: "Researcher", Scope: "logs:read",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := h.token(tt.body)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var resp TokenResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			v := h.verifier(tt.want.Audience, tt.profile)
+			assert.True(t, v.Ours(resp.Token))
+			tok, err := v.Verify(t.Context(), resp.Token)
+			require.NoError(t, err)
+			assert.NotEmpty(t, tok.ID)
+			tt.want.ID, tt.want.IssuedAt, tt.want.NotBefore, tt.want.ExpiresAt = tok.ID, testNow, testNow, testNow.Add(5*time.Minute)
+			assert.Equal(t, &tt.want, tok)
+			// One can't serve as the other
+			other := tokens.ProfileWAG
+			if tt.profile == other {
+				other = ""
+			}
+			_, err = h.verifier(tt.want.Audience, other).Verify(t.Context(), resp.Token)
+			require.ErrorIs(t, err, tokens.ErrInvalid)
+		})
+	}
 }
 
 func TestToken(t *testing.T) {
 	h := newHarness(t, nil)
 	rec := h.token(`{"audience":"sts.amazonaws.com"}`)
-	resp, claims := verify(t, rec)
+	resp, claims := verify(t, h, rec)
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, testRemote, h.lastArg)
@@ -250,7 +332,7 @@ func TestToken(t *testing.T) {
 
 func TestTokenAlgorithm(t *testing.T) {
 	h := newHarness(t, nil)
-	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com","algorithm":"RS256"}`))
+	resp, _ := verify(t, h, h.token(`{"audience":"sts.amazonaws.com","algorithm":"RS256"}`))
 	assert.Equal(t, "RS256", resp.Algorithm)
 	rec := h.token(`{"audience":"sts.amazonaws.com","algorithm":"PS256"}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -262,7 +344,7 @@ func TestTokenIdentityClaim(t *testing.T) {
 	t.Run("tagged nodes have tags and no user", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Claim = "ts" })
 		h.node.Tags = []string{"tag:ci"}
-		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		_, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 		identity, ok := claims["ts"].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, []any{"tag:ci"}, identity["tags"])
@@ -272,7 +354,7 @@ func TestTokenIdentityClaim(t *testing.T) {
 	t.Run("grants on request", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.IncludeGrants = true })
 		h.node.CapMap["example.com/other"] = []tailcfg.RawMessage{`{"secret":true}`}
-		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		_, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 		identity, ok := claims["tailscale"].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, []any{map[string]any{"audiences": []any{audAWS}}}, identity["grants"], "only tsiam grants are included")
@@ -284,7 +366,7 @@ func TestTokenIdentityClaimWithoutPersonalData(t *testing.T) {
 		c.Issuer.IncludeAddresses = false
 		c.Issuer.IncludeUser = false
 	})
-	_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	_, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 	assert.Equal(t, map[string]any{
 		"node_id":   "nWEB",
 		"node_name": "web.example.ts.net",
@@ -359,14 +441,14 @@ func (h *harness) getToken(query string) *httptest.ResponseRecorder {
 
 func TestTokenGet(t *testing.T) {
 	h := newHarness(t, nil)
-	resp, claims := verify(t, h.getToken("audience=sts.amazonaws.com&algorithm=RS256&lifetime_seconds=120"))
+	resp, claims := verify(t, h, h.getToken("audience=sts.amazonaws.com&algorithm=RS256&lifetime_seconds=120"))
 	assert.Equal(t, "RS256", resp.Algorithm)
 	assert.Equal(t, audAWS, claims["aud"])
 	assert.Equal(t, testNow.Add(2*time.Minute), resp.ExpiresAt)
 	// URL-encoded audiences
 	assert.Equal(t, "audience-not-granted", problemType(t, h.getToken("audience=https%3A%2F%2Fapi.example.com")))
 	h.node.CapMap = grants(`{"audiences":["https://api.example.com"]}`)
-	verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com"))
+	verify(t, h, h.getToken("audience=https%3A%2F%2Fapi.example.com"))
 	tests := []struct {
 		name    string
 		query   string
@@ -408,7 +490,7 @@ func TestTokenLifetime(t *testing.T) {
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":9223372037}`:          5 * time.Minute,
 		`{"audience":"sts.amazonaws.com","lifetime_seconds":9223372036854775807}`: 5 * time.Minute,
 	} {
-		resp, claims := verify(t, h.token(body))
+		resp, claims := verify(t, h, h.token(body))
 		assert.Equal(t, testNow.Add(want), resp.ExpiresAt, body)
 		assert.InDelta(t, float64(testNow.Add(want).Unix()), claims["exp"], 0, body)
 	}
@@ -421,7 +503,7 @@ func TestTokenLifetime(t *testing.T) {
 	assert.Equal(t, "invalid-request", problemType(t, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":90.5}`)))
 	// The node's key expiry still wins
 	h.node.KeyExpiry = testNow.Add(90 * time.Second)
-	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":120}`))
+	resp, _ := verify(t, h, h.token(`{"audience":"sts.amazonaws.com","lifetime_seconds":120}`))
 	assert.Equal(t, testNow.Add(90*time.Second), resp.ExpiresAt)
 }
 
@@ -442,12 +524,12 @@ func TestTokenAuthorization(t *testing.T) {
 		assert.Equal(t, "audience-not-granted", problemType(t, h.token(`{"audience":"sts.amazonaws.com"}`)))
 		h = newHarness(t, func(c *config.Config) { c.Issuer.RequireGrant = false })
 		h.node.CapMap = nil
-		verify(t, h.token(`{"audience":"https://api.example.com"}`))
+		verify(t, h, h.token(`{"audience":"https://api.example.com"}`))
 	})
 	t.Run("subject from grants", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectGrant })
 		h.node.CapMap = grants(`{"audiences":["sts.amazonaws.com"],"subject":"fleet"}`)
-		resp, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		resp, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 		assert.Equal(t, "fleet", claims["sub"])
 		assert.Equal(t, "fleet", resp.Subject)
 	})
@@ -461,7 +543,7 @@ func TestTokenAuthorization(t *testing.T) {
 	})
 	t.Run("subject from name", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.Subject = config.SubjectNodeName })
-		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+		_, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 		assert.Equal(t, "web.example.ts.net", claims["sub"])
 	})
 	t.Run("invalid grants are logged", func(t *testing.T) {
@@ -481,7 +563,7 @@ func TestTokenClaims(t *testing.T) {
 	}
 	t.Run("in the caller claim, and the subject", func(t *testing.T) {
 		h := harness(t)
-		resp, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com","claims":{"agent":"researcher","run":"42"}}`))
+		resp, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com","claims":{"agent":"researcher","run":"42"}}`))
 		assert.Equal(t, "agentd:agent:researcher", claims["sub"])
 		assert.Equal(t, "agentd:agent:researcher", resp.Subject)
 		assert.Equal(t, map[string]any{"agent": "researcher", "run": "42"}, claims[config.DefaultCallerClaim])
@@ -490,7 +572,8 @@ func TestTokenClaims(t *testing.T) {
 		assert.Contains(t, h.logs.String(), "researcher")
 	})
 	t.Run("none", func(t *testing.T) {
-		resp, claims := verify(t, harness(t).token(`{"audience":"sts.amazonaws.com"}`))
+		h := harness(t)
+		resp, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 		assert.Equal(t, "agentd", claims["sub"])
 		assert.NotContains(t, claims, config.DefaultCallerClaim)
 		assert.Empty(t, resp.Claims)
@@ -498,7 +581,7 @@ func TestTokenClaims(t *testing.T) {
 	t.Run("named by config", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.CallerClaim = "workload" })
 		h.node.CapMap = grants(grant)
-		_, claims := verify(t, h.token(`{"audience":"sts.amazonaws.com","claims":{"run":"42"}}`))
+		_, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com","claims":{"run":"42"}}`))
 		assert.Equal(t, map[string]any{"run": "42"}, claims["workload"])
 	})
 	t.Run("not granted", func(t *testing.T) {
@@ -535,7 +618,7 @@ func TestTokenClaims(t *testing.T) {
 			})
 		}
 		rec := h.token(`{"audience":"sts.amazonaws.com","claims":{"run":"a:b"}}`)
-		verify(t, rec)
+		verify(t, h, rec)
 	})
 	t.Run("conflicting subject claims", func(t *testing.T) {
 		h := harness(t)
@@ -564,7 +647,7 @@ func TestTokenWAG(t *testing.T) {
 	t.Run("issued", func(t *testing.T) {
 		h := harness(t, config.SubjectGrant)
 		rec := h.token(`{"audience":"https://api.example.com","profile":"wag","nickname":"Researcher","claims":{"agent_id":"0193e7a0"}}`)
-		resp, claims := verify(t, rec)
+		resp, claims := verify(t, h, rec)
 		assert.Equal(t, "oauth-wag+jwt", header(t, resp.Token)["typ"])
 		assert.Equal(t, ProfileWAG, resp.Profile)
 		assert.Equal(t, "agentd:agent_id:0193e7a0", claims["sub"])
@@ -579,36 +662,37 @@ func TestTokenWAG(t *testing.T) {
 		assert.Contains(t, h.logs.String(), "profile=wag")
 	})
 	t.Run("other tokens stay JWTs", func(t *testing.T) {
-		resp, claims := verify(t, harness(t, config.SubjectGrant).token(`{"audience":"sts.amazonaws.com"}`))
+		h := harness(t, config.SubjectGrant)
+		resp, claims := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 		assert.Equal(t, "JWT", header(t, resp.Token)["typ"])
 		assert.Empty(t, resp.Profile)
 		assert.NotContains(t, claims, "nickname")
 	})
 	t.Run("by GET", func(t *testing.T) {
 		h := harness(t, config.SubjectNodeID)
-		resp, _ := verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag"))
+		resp, _ := verify(t, h, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag"))
 		assert.Equal(t, "oauth-wag+jwt", header(t, resp.Token)["typ"])
 		assert.Equal(t, "invalid-request", problemType(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag&nickname=x")))
-		_, claims := verify(t, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag&scope=logs%3Aread"))
+		_, claims := verify(t, h, h.getToken("audience=https%3A%2F%2Fapi.example.com&profile=wag&scope=logs%3Aread"))
 		assert.Equal(t, "logs:read", claims["scope"])
 	})
 	t.Run("scope", func(t *testing.T) {
 		h := harness(t, config.SubjectGrant)
-		resp, claims := verify(t, h.token(`{"audience":"https://api.example.com","profile":"wag","scope":"metrics:read logs:read"}`))
+		resp, claims := verify(t, h, h.token(`{"audience":"https://api.example.com","profile":"wag","scope":"metrics:read logs:read"}`))
 		assert.Equal(t, "metrics:read logs:read", claims["scope"], "as the request asserted it")
 		assert.Equal(t, "metrics:read logs:read", resp.Scope)
-		_, claims = verify(t, h.token(`{"audience":"https://api.example.com","profile":"wag"}`))
+		_, claims = verify(t, h, h.token(`{"audience":"https://api.example.com","profile":"wag"}`))
 		assert.NotContains(t, claims, "scope")
 	})
 	t.Run("lives five minutes at most", func(t *testing.T) {
 		h := newHarness(t, func(c *config.Config) { c.Issuer.TTL = time.Hour })
 		h.node.CapMap = grants(grant, `{"audiences":["sts.amazonaws.com"]}`)
 		life := func(body string) time.Duration {
-			resp, _ := verify(t, h.token(body))
+			resp, _ := verify(t, h, h.token(body))
 			return resp.ExpiresAt.Sub(resp.IssuedAt)
 		}
-		assert.Equal(t, MaxWAGLifetime, life(`{"audience":"https://api.example.com","profile":"wag"}`))
-		assert.Equal(t, MaxWAGLifetime, life(`{"audience":"https://api.example.com","profile":"wag","lifetime_seconds":3600}`))
+		assert.Equal(t, signing.MaxWAGLifetime, life(`{"audience":"https://api.example.com","profile":"wag"}`))
+		assert.Equal(t, signing.MaxWAGLifetime, life(`{"audience":"https://api.example.com","profile":"wag","lifetime_seconds":3600}`))
 		assert.Equal(t, 2*time.Minute, life(`{"audience":"https://api.example.com","profile":"wag","lifetime_seconds":120}`), "shorter, as asked")
 		assert.Equal(t, time.Hour, life(`{"audience":"https://api.example.com"}`), "other tokens live issuer.ttl")
 	})
@@ -689,7 +773,7 @@ func TestTokenNodeChecks(t *testing.T) {
 func TestTokenLifetimeCappedByKeyExpiry(t *testing.T) {
 	h := newHarness(t, nil)
 	h.node.KeyExpiry = testNow.Add(2 * time.Minute)
-	resp, _ := verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	resp, _ := verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 	assert.Equal(t, testNow.Add(2*time.Minute), resp.ExpiresAt)
 }
 
@@ -921,7 +1005,7 @@ func TestMetrics(t *testing.T) {
 		return 0, attribute.Set{}
 	}
 	h := newHarness(t, nil)
-	verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 	n, attrs := sum(t, h)
 	assert.Equal(t, int64(1), n)
 	v, ok := attrs.Value("audience")
@@ -932,7 +1016,7 @@ func TestMetrics(t *testing.T) {
 	assert.Equal(t, "ES256", v.AsString())
 	assert.False(t, attrs.HasValue("node"))
 	h = newHarness(t, func(c *config.Config) { c.Metrics.NodeAttribute = true })
-	verify(t, h.token(`{"audience":"sts.amazonaws.com"}`))
+	verify(t, h, h.token(`{"audience":"sts.amazonaws.com"}`))
 	_, attrs = sum(t, h)
 	v, ok = attrs.Value("node")
 	require.True(t, ok)

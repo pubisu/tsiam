@@ -28,6 +28,20 @@ const (
 	familyMLDSA
 )
 
+// The key type (kty) of the family's JWKs
+func (f family) kty() string {
+	switch f {
+	case familyRSA, familyRSAPSS:
+		return "RSA"
+	case familyECDSA:
+		return "EC"
+	case familyMLDSA:
+		return "AKP"
+	default:
+		return ""
+	}
+}
+
 type algorithm struct {
 	name   string
 	family family

@@ -4,7 +4,9 @@ tsiam issues JWTs to Tailscale nodes for workload identity federation. See READM
 
 ## Layout
 
-- `client/`: the Go client for the token API, and the only public package: keep its API small and stable. `tsiam token` uses it.
+- `client/` and `verify/`: the public packages. Keep both small and stable.
+  - `client/`: the Go client for the token API. `tsiam token` uses it.
+  - `verify/`: checks tokens, for relying parties written in Go. It imports only the standard library, golang-jwt, and `internal/signing`, which depguard enforces. What it shares with the server, such as the identity claim and the longest lifetimes, is in `internal/signing`.
 - `cmd/`: cobra commands (`serve`, `jwks`, `token`, `keygen`, `version`) and startup wiring. Keep logic out of here.
 - `internal/`: one package per concern; see the table in README.md. Packages don't import `cmd`.
 

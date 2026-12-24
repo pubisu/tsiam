@@ -3,6 +3,7 @@ package signing
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -16,6 +17,27 @@ var ErrUnknownAlgorithm = errors.New("no signing key for the algorithm")
 // TypeWAG is the typ header of a workload authorization grant (draft-carleton-workload-authz-grant): an authorization server
 // takes such a token only with it, and a relying party that expects an ID token doesn't.
 const TypeWAG = "oauth-wag+jwt"
+
+// Longest lifetimes of the tokens tsiam issues, which verify holds them to
+const (
+	// MaxTTL is the longest issuer.ttl; Anthropic rejects tokens that live longer than an hour by default.
+	MaxTTL = time.Hour
+	// MaxWAGLifetime is the longest a WAG lives, whatever issuer.ttl is: the draft asks for short-lived grants, since an
+	// authorization server may give access tokens as long-lived, and five minutes is its examples' lifetime.
+	MaxWAGLifetime = 5 * time.Minute
+)
+
+// Identity is the value of the identity claim: the node a token was issued to. The server encodes it, and verify decodes it.
+type Identity struct {
+	NodeID    string            `json:"node_id"`
+	NodeName  string            `json:"node_name"`
+	Host      string            `json:"host"`
+	Tailnet   string            `json:"tailnet"`
+	Addresses []string          `json:"addresses,omitempty"`
+	User      string            `json:"user,omitempty"`
+	Tags      []string          `json:"tags,omitempty"`
+	Grants    []json.RawMessage `json:"grants,omitempty"`
+}
 
 // Issuer signs tokens with one key per algorithm.
 type Issuer struct {
