@@ -113,7 +113,6 @@ func (s *Server) accessLog() middleware {
 		ServerErrorLevel: slog.LevelError,
 		WithUserAgent:    true,
 		WithClientIP:     true,
-		WithTraceID:      true,
 		Filters:          filters,
 	})
 }

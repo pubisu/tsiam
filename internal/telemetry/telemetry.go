@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/pubisu/tsiam/internal/buildinfo"
 )
@@ -82,6 +83,16 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 	} else {
 		handler = tint.NewTextHandler(w, &tint.Options{Level: level, TimeFormat: textTimeFormat, NoColor: !isTerminal(w)})
 	}
+	handler = TraceIDHandler(handler)
+	// Errors such as failed exports, at a level that log.level can't hide. They aren't exported: a failure to export logs
+	// would add another record to export.
+	local := slog.New(handler)
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		local.Error("OpenTelemetry reported an error", slog.Any("error", err))
+	}))
+	if endpointWithoutExporter() {
+		local.Warn("An OTLP endpoint is set, but nothing is exported: set OTEL_LOGS_EXPORTER, OTEL_METRICS_EXPORTER, or OTEL_TRACES_EXPORTER to otlp")
+	}
 	if exporterEnabled("OTEL_LOGS_EXPORTER") {
 		exp, err := autoexport.NewLogExporter(ctx)
 		if err != nil {
@@ -117,7 +128,7 @@ func Setup(ctx context.Context, opts Options) (_ *Telemetry, err error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to create span exporter: %w", err)
 		}
-		tpOpts = append(tpOpts, sdktrace.WithBatcher(exp))
+		tpOpts = append(tpOpts, sdktrace.WithBatcher(withoutErrorText{exp}))
 	}
 	tp := sdktrace.NewTracerProvider(tpOpts...)
 	t.shutdown = append(t.shutdown, tp.Shutdown)
@@ -140,6 +151,21 @@ func (t *Telemetry) Shutdown(ctx context.Context) error {
 func exporterEnabled(env string) bool {
 	v := os.Getenv(env)
 	return v != "" && v != "none"
+}
+
+// Reports whether an OTLP endpoint is set, but none of the variables that choose what is exported to it
+func endpointWithoutExporter() bool {
+	for _, env := range []string{"OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_TRACES_EXPORTER"} {
+		if os.Getenv(env) != "" {
+			return false
+		}
+	}
+	for _, env := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
+		if os.Getenv(env) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // The service name and attributes from OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES override the defaults
@@ -185,4 +211,31 @@ func (h levelFilter) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 func (h levelFilter) WithGroup(name string) slog.Handler {
 	return levelFilter{Handler: h.Handler.WithGroup(name), level: h.level}
+}
+
+// TraceIDHandler returns a handler that adds the trace ID in a record's context to it, so all the records of a request can be found.
+// The OpenTelemetry handler doesn't need it.
+func TraceIDHandler(h slog.Handler) slog.Handler {
+	return traceIDHandler{h}
+}
+
+type traceIDHandler struct {
+	slog.Handler
+}
+
+func (h traceIDHandler) Handle(ctx context.Context, r slog.Record) error {
+	sc := trace.SpanContextFromContext(ctx)
+	if sc.HasTraceID() {
+		r = r.Clone()
+		r.AddAttrs(slog.String("trace_id", sc.TraceID().String()))
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h traceIDHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return traceIDHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h traceIDHandler) WithGroup(name string) slog.Handler {
+	return traceIDHandler{h.Handler.WithGroup(name)}
 }

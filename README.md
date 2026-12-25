@@ -602,11 +602,15 @@ Relying parties accept the stolen key until they fetch the JWKS again. tsiam all
 
 ## Observability
 
-Logs go to stdout: text on a terminal, JSON otherwise (`log.format`). Every token issued is logged with its `jti`, node, audience, and subject. Every request is logged with the caller's address (`request.ip`, and `funnelClient` through Funnel), and a refused one with the [name of the error](#errors) in `problem`. Requests to `/health` are left out, unless `log.health_checks` is set.
+Logs go to stdout: text on a terminal, JSON otherwise (`log.format`). Every token issued is logged with its `jti`, node, audience, subject, and signing key (`kid`), at the `info` level, so `log.level: warn` leaves them out. Every request is logged with the caller's address (`request.ip`, and `funnelClient` through Funnel), and a refused one with the [name of the error](#errors) in `problem`. Requests to `/health` are left out, unless `log.health_checks` is set. All the entries about one request have the same `trace_id`.
 
 The Tailscale node inside tsiam also uploads its own logs to Tailscale, which don't include tsiam's. Turn that off with `tailscale.upload_logs: false`. Tailscale can't give support for such a node, and a tailnet with [network flow logs](https://tailscale.com/kb/1219/network-flow-logs) refuses to connect it.
 
-Metrics, traces, and logs are exported with OpenTelemetry when the standard variables are set, such as `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_METRICS_EXPORTER=otlp`. The `tsiam.tokens.issued` counter has `audience` and `algorithm` attributes, and `node` with `metrics.node_attribute`.
+OpenTelemetry exports nothing by default. To export to a collector, set `OTEL_EXPORTER_OTLP_ENDPOINT`, and `OTEL_LOGS_EXPORTER`, `OTEL_METRICS_EXPORTER`, or `OTEL_TRACES_EXPORTER` to `otlp` for each kind to send. tsiam logs failed exports, to stdout only.
+
+- The `tsiam.tokens.issued` counter has `audience` and `algorithm` attributes, `profile` for a workload authorization grant, and `node` with `metrics.node_attribute`.
+- `http.server.request.duration` has the route and status of every request, so it counts the refused ones too.
+- Traces have the status of a failed call, but not its error message, because a KMS quotes the key's name in it. The logs have the error, without the name.
 
 ## US federal use
 

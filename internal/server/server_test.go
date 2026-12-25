@@ -31,6 +31,7 @@ import (
 	"github.com/pubisu/tsiam/internal/oidc"
 	"github.com/pubisu/tsiam/internal/signing"
 	"github.com/pubisu/tsiam/internal/tailnet"
+	"github.com/pubisu/tsiam/internal/telemetry"
 	tokens "github.com/pubisu/tsiam/verify"
 )
 
@@ -163,7 +164,7 @@ func newHarness(t *testing.T, mutate func(c *config.Config)) *harness {
 		},
 		Classify: testClassify,
 		Meter:    sdkmetric.NewMeterProvider(sdkmetric.WithReader(h.reader)).Meter("test"),
-		Logger:   slog.New(slog.NewTextHandler(&h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:   slog.New(telemetry.TraceIDHandler(slog.NewTextHandler(&h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))),
 		Now:      func() time.Time { return testNow },
 	})
 	require.NoError(t, err)
@@ -328,6 +329,8 @@ func TestToken(t *testing.T) {
 		"user":      "alice@example.com",
 	}, claims["tailscale"])
 	assert.Contains(t, h.logs.String(), "Issued a token")
+	es, _ := testKeys(t)
+	assert.Contains(t, h.logs.String(), "kid="+es.ID())
 }
 
 func TestTokenAlgorithm(t *testing.T) {
@@ -698,7 +701,7 @@ func TestTokenWAG(t *testing.T) {
 		iat, ok := claims["iat"].(float64)
 		require.True(t, ok)
 		assert.InDelta(t, 300, exp-iat, 0, "an issuer.ttl of 5m: short, as the draft asks")
-		assert.Contains(t, h.logs.String(), "profile=wag")
+		assert.Contains(t, h.logs.String(), "profile=wag nickname=Researcher")
 	})
 	t.Run("other tokens stay JWTs", func(t *testing.T) {
 		h := harness(t, config.SubjectGrant)
@@ -720,6 +723,7 @@ func TestTokenWAG(t *testing.T) {
 		resp, claims := verify(t, h, h.token(`{"audience":"https://api.example.com","profile":"wag","scope":"metrics:read logs:read"}`))
 		assert.Equal(t, "metrics:read logs:read", claims["scope"], "as the request asserted it")
 		assert.Equal(t, "metrics:read logs:read", resp.Scope)
+		assert.Contains(t, h.logs.String(), `scope="metrics:read logs:read"`)
 		_, claims = verify(t, h, h.token(`{"audience":"https://api.example.com","profile":"wag"}`))
 		assert.NotContains(t, claims, "scope")
 	})
@@ -852,6 +856,8 @@ func TestAccessLogAndTraces(t *testing.T) {
 		{"tailnet", http.MethodGet, oidc.JWKSPath, "", "", http.StatusOK, "100.64.1.1", oidc.JWKSPath},
 		{"funnel", http.MethodGet, oidc.JWKSPath, "", "198.51.100.7", http.StatusOK, "198.51.100.7", oidc.JWKSPath},
 		{"large body", http.MethodPost, PathToken, strings.Repeat("x", maxBodyBytes+1), "", http.StatusRequestEntityTooLarge, "100.64.1.1", ""},
+		{"token", http.MethodPost, PathToken, `{"audience":"sts.amazonaws.com"}`, "", http.StatusOK, "100.64.1.1", PathToken},
+		{"refused token", http.MethodPost, PathToken, `{"audience":"https://api.example.com"}`, "", http.StatusForbidden, "100.64.1.1", PathToken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, nil)
@@ -862,6 +868,7 @@ func TestAccessLogAndTraces(t *testing.T) {
 			req := httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(tc.body))
 			req.Host = testHost
 			req.RemoteAddr = testRemote
+			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Forwarded-For", "203.0.113.66")
 			if tc.funnel != "" {
 				req.Header.Set(hdrFunnel, tc.funnel)
@@ -883,7 +890,9 @@ func TestAccessLogAndTraces(t *testing.T) {
 			}
 			logs := h.logs.String()
 			assert.Contains(t, logs, strconv.Itoa(tc.wantStatus)+": "+http.StatusText(tc.wantStatus))
-			assert.Contains(t, logs, "trace_id="+span.SpanContext().TraceID().String())
+			for line := range strings.Lines(logs) {
+				assert.Equal(t, 1, strings.Count(line, "trace_id="+span.SpanContext().TraceID().String()), line)
+			}
 			assert.NotContains(t, logs, "203.0.113.66")
 			if tc.funnel == "" {
 				assert.NotContains(t, logs, "funnelClient")

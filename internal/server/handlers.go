@@ -235,7 +235,17 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request, req TokenReq
 		s.writeProblem(w, r, probInternal)
 		return
 	}
-	log.InfoContext(ctx, "Issued a token", slog.String("jti", tok.ID), slog.String("subject", subject), slog.String("algorithm", tok.Algorithm), slog.Time("expires", tok.ExpiresAt), slog.Any("claims", req.Claims), slog.String("profile", req.Profile))
+	log.InfoContext(ctx, "Issued a token",
+		slog.String("jti", tok.ID),
+		slog.String("subject", subject),
+		slog.String("algorithm", tok.Algorithm),
+		slog.String("kid", tok.KeyID),
+		slog.Time("expires", tok.ExpiresAt),
+		slog.Any("claims", req.Claims),
+		slog.String("profile", req.Profile),
+		slog.String("nickname", req.Nickname),
+		slog.String("scope", req.Scope),
+	)
 	attrs := []attribute.KeyValue{attribute.String("audience", req.Audience), attribute.String("algorithm", tok.Algorithm)}
 	if req.Profile != "" {
 		attrs = append(attrs, attribute.String("profile", req.Profile))
