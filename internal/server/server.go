@@ -45,7 +45,7 @@ type Options struct {
 	Classify func(r *http.Request) tailnet.Conn
 	// Meter for tsiam.tokens.issued; no metrics if nil
 	Meter metric.Meter
-	// slog.Default() if nil
+	// slog.Default() if nil. The records' contexts have the trace ID, which the logger's handler adds.
 	Logger *slog.Logger
 	// time.Now if nil
 	Now func() time.Time
@@ -142,7 +142,7 @@ func (s *Server) routes() http.Handler {
 			otelhttp.WithPublicEndpointFn(func(r *http.Request) bool { return s.classify(r).Funnel }),
 			otelhttp.WithRouteTracking(),
 		),
-		// Inside tracing, so the log has the trace ID
+		// Inside tracing, so the record's context has the trace ID
 		s.accessLog(),
 		// Inside both, since it adds to the span and to the log
 		s.annotateFunnel,

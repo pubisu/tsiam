@@ -479,6 +479,57 @@ publish:
 	require.NoError(t, r.stop())
 }
 
+// When the KMS refuses, the exported logs say why tsiam stopped, and neither they nor the traces name the key
+func TestServeExportsFailureWithoutKey(t *testing.T) {
+	var mu sync.Mutex
+	exported := map[string]string{}
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		mu.Lock()
+		defer mu.Unlock()
+		// Protobuf keeps strings as they are
+		exported[r.URL.Path] += string(body)
+	}))
+	defer collector.Close()
+	kms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		w.WriteHeader(http.StatusBadRequest)
+		_, err := io.WriteString(w, `{"__type":"NotFoundException","message":"Alias arn:aws:kms:us-east-1:111122223333:alias/secret-name is not found."}`)
+		assert.NoError(t, err)
+	}))
+	defer kms.Close()
+	dir := isolate(t)
+	for k, v := range map[string]string{
+		"OTEL_LOGS_EXPORTER":          "otlp",
+		"OTEL_TRACES_EXPORTER":        "otlp",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": collector.URL,
+		"AWS_ENDPOINT_URL_KMS":        kms.URL,
+		"AWS_ACCESS_KEY_ID":           "test",
+		"AWS_SECRET_ACCESS_KEY":       "test",
+	} {
+		t.Setenv(k, v)
+	}
+	stdout, _, err := run(t, t.Context(), "serve", "--config", writeConfig(t, dir, `
+issuer:
+  audiences: [sts.amazonaws.com]
+signing:
+  bucket: "`+fileURL(filepath.Join(dir, "keys"))+`"
+  encryption_key: "awskms:///alias/secret-name?region=us-east-1"
+  rsa_bits: 2048
+`))
+	require.ErrorContains(t, err, "failed to encrypt signing key")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Contains(t, stdout, "Stopped with an error")
+	assert.Contains(t, exported["/v1/logs"], "Stopped with an error")
+	assert.Contains(t, exported["/v1/logs"], "failed to encrypt signing key")
+	assert.Contains(t, exported["/v1/traces"], "gocloud.dev/secrets.Encrypt")
+	for name, text := range map[string]string{"error": err.Error(), "stdout": stdout, "logs": exported["/v1/logs"], "traces": exported["/v1/traces"]} {
+		assert.NotContains(t, text, "secret-name", name)
+	}
+}
+
 func TestPublishedKeysExpire(t *testing.T) {
 	dir := isolate(t)
 	cfg := &config.Config{

@@ -61,6 +61,10 @@ func serve(ctx context.Context, cfg *config.Config, warnings []string, out io.Wr
 		return err
 	}
 	defer func() {
+		// The command prints the error to stderr, where the exported logs don't have it
+		if err != nil {
+			tel.Logger.Error("Stopped with an error", slog.Any("error", err))
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryTimeout)
 		defer cancel()
 		shutdownErr := tel.Shutdown(shutdownCtx)
